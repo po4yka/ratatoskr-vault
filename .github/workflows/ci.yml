@@ -32,9 +32,9 @@ jobs:
     # run and the schema is unverified.
     services:
       postgres:
-        # Pinned by digest, not by tag. This digest is `postgres:17` as it stood on 2026-08-19
-        # (PostgreSQL 17.11), byte-identical to ratatoskr-platform/ci.yml so one pull serves both.
-        image: postgres:17@sha256:e38411452a464af89e5adadb8d223bf53b898d47d6ef918b2d58c08707350449
+        # Pinned by digest, not by tag. This digest is `postgres:17` as it stood on 2026-11-30
+        # (PostgreSQL 17.12), byte-identical to ratatoskr-platform/ci.yml so one pull serves both.
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: vault
           POSTGRES_PASSWORD: vault
@@ -79,12 +79,13 @@ jobs:
           git-lfs version
 
       # The policy-lane tests need a real JetStream broker and the `nats-server` program itself.
-      # The binary is taken out of the pinned image (the digest Knowledge's gate uses) so one pull
-      # serves both and no unpinned download enters the job. A failed start fails the step.
+      # The binary is taken out of the pinned image (`nats:2.15.3-alpine`, the fleet-wide digest that
+      # Knowledge's gate also uses) so one pull serves both and no unpinned download enters the
+      # job. A failed start fails the step.
       - name: Install nats-server and start the shared broker
         run: |
           set -euo pipefail
-          id=$(docker create nats@sha256:d4ac35882ac65aff236cd65b9d3fa4d24332c681e1a85f94eedccd3cdd65b1da)
+          id=$(docker create nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a)
           sudo docker cp "$id:/usr/local/bin/nats-server" /usr/local/bin/nats-server
           docker rm "$id"
           nats-server --version
