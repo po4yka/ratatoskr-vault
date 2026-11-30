@@ -98,7 +98,7 @@ impl Lane {
             .expect("the command is stored")
     }
 
-    async fn scalar(&self, sql: &str) -> i64 {
+    async fn scalar(&self, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql)
             .fetch_one(self.fixture.pool())
             .await

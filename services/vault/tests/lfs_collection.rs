@@ -6,6 +6,7 @@
     reason = "assertions in a test binary"
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -161,7 +162,14 @@ async fn enabled_fixture_collects_every_reachable_lfs_object_once() {
         .expect("complete collection");
     let mut expected: Vec<String> = contents
         .iter()
-        .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+        .map(|bytes| {
+            Sha256::digest(bytes)
+                .iter()
+                .fold(String::new(), |mut hex, byte| {
+                    let _ = write!(hex, "{byte:02x}");
+                    hex
+                })
+        })
         .collect();
     expected.sort();
     let observed: Vec<_> = collection

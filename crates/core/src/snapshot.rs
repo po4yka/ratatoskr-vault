@@ -318,7 +318,7 @@ pub fn canonical_lfs_digest(objects: &[LfsObjectEvidence]) -> String {
         digest.update(object.blob.sha256.as_bytes());
         digest.update(b"\n");
     }
-    format!("{:x}", digest.finalize())
+    encode_hex(&digest.finalize())
 }
 
 impl ManifestSigningKey {
@@ -337,7 +337,7 @@ impl ManifestSigningKey {
     #[must_use]
     pub fn verification_key(&self) -> ManifestVerificationKey {
         let public_key = self.key_pair.public_key().as_ref().to_vec();
-        let key_id = format!("{:x}", Sha256::digest(&public_key));
+        let key_id = encode_hex(&Sha256::digest(&public_key));
         ManifestVerificationKey { key_id, public_key }
     }
 }
@@ -385,5 +385,5 @@ pub fn canonical_ref_digest(refs: &[RefEvidence]) -> String {
         digest.update(reference.name.as_bytes());
         digest.update(b"\n");
     }
-    format!("{:x}", digest.finalize())
+    encode_hex(&digest.finalize())
 }

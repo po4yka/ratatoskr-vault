@@ -38,26 +38,27 @@ ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contra
 # Process-group signalling for the Git runner (kill on deadline/overflow). Safe wrappers over
 # the Unix syscalls: this workspace forbids `unsafe`, which rules out raw `libc` calls. Unix
 # only; Vault's supported deployment targets are Unix.
-nix = { version = "0.30", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 
 # ---- persistence ----
 # No `migrate` feature: the schema is one file, `include_str!`d into the binary by
 # `ratatoskr-vault-persistence`, so a deployment cannot drift from its schema and there is no
 # ledger to record (DEVELOPMENT status: no migrations; a schema change edits `schema.sql` in place).
-sqlx = { version = "0.8.6", default-features = false, features = [
-    "runtime-tokio", "tls-rustls-ring", "postgres", "uuid",
+# `json` is named explicitly: from 0.9 the `postgres` feature no longer turns on JSON(B) encoding.
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "json",
 ] }
 
 # ---- async runtime and HTTP ----
-tokio      = { version = "1.46", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
+tokio      = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
 axum       = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "tracing"] }
-http       = "1.3"
+http       = "1.5"
 
 # ---- message bus ----
 # The policy lane's NATS client. Only the pieces it uses: the ring TLS provider (the same crypto
 # stack as everything else here, no aws-lc-sys), JetStream, and nkey authentication. Same feature
 # set as the other Ratatoskr services that consume a fixed durable.
-async-nats = { version = "0.50.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
+async-nats = { version = "0.53.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
 # Key generation for the authorization-enabled broker test only; async-nats already links it.
 nkeys = "0.4"
 
@@ -65,11 +66,11 @@ nkeys = "0.4"
 # Apache's provider-neutral client gives Vault one reviewed S3-compatible implementation. Only
 # S3, reqwest/rustls transport, and ring signing are enabled: no provider SDK, filesystem backend,
 # metadata credential discovery, or second native crypto stack.
-object_store = { version = "0.14.1", default-features = false, features = ["aws-base", "reqwest", "ring"] }
+object_store = { version = "0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 # Feature-unification selector for object_store's reqwest transport. It reuses the workspace's
 # existing rustls/ring provider and avoids OpenSSL and aws-lc-sys native build dependencies.
-reqwest = { version = "=0.13.1", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 futures-util = "0.3.34"
 
 # ---- configuration ----
@@ -80,27 +81,27 @@ url     = { version = "2.5", features = ["serde"] }
 # ---- telemetry ----
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "env-filter", "fmt", "json", "ansi"] }
-tracing-opentelemetry = "0.33"
-opentelemetry      = "0.32"
-opentelemetry_sdk  = { version = "0.32", features = ["rt-tokio", "trace"] }
+tracing-opentelemetry = "0.34"
+opentelemetry      = "0.33"
+opentelemetry_sdk  = { version = "0.33", features = ["rt-tokio", "trace"] }
 # The three `tls-*` features are load-bearing, not defensive: without a TLS feature the exporter
 # REFUSES to build for an `https://` endpoint, so a deployment pointed at a TLS collector would
 # exit 1 at startup while `.env.example` advertises the scheme.
-opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots", "tls-webpki-roots"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots", "tls-webpki-roots"] }
 metrics                        = "0.24"
-metrics-exporter-prometheus    = { version = "0.17", default-features = false }
+metrics-exporter-prometheus    = { version = "0.18", default-features = false }
 
 # ---- identifiers ----
 # v7 for internally minted identity; the database stores the same bytes. v5 for the policy feed:
 # a delivery message id is derived from the command id and the repository reference, so a
 # redelivered command reproduces the same ids and the inbox dedups it (XR-021 S09).
-uuid = { version = "1.11", features = ["v5", "v7", "serde"] }
+uuid = { version = "1.29", features = ["v5", "v7", "serde"] }
 
 # ---- serialization and errors ----
 serde      = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror  = "2.0"
-sha2       = "0.10"
+sha2       = "0.11"
 ring       = "0.17"
 
 # ---- dev only ----

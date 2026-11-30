@@ -75,13 +75,11 @@ impl TestDatabase {
         // is built and another where it is read. ICU because `PostgreSQL` tracks its version and
         // warns on a mismatch, while a glibc collation changes silently across a distribution
         // upgrade. Byte-identical to compose.yaml and ci.yml on purpose.
-        pool.execute(
-            format!(
-                r#"create database "{name}" template template0
+        // `AssertSqlSafe`: `name` is minted by this harness, never read from input, and is quoted.
+        pool.execute(sqlx::AssertSqlSafe(format!(
+            r#"create database "{name}" template template0
                    locale_provider icu icu_locale 'und-x-icu' encoding 'UTF8'"#
-            )
-            .as_str(),
-        )
+        )))
         .await
         .map_err(PersistenceError::Query)?;
         pool.close().await;
@@ -143,9 +141,12 @@ impl TestDatabase {
             .connect(&admin_url())
             .await
             .map_err(PersistenceError::Connect)?;
-        pool.execute(format!(r#"drop database if exists "{}" with (force)"#, self.name).as_str())
-            .await
-            .map_err(PersistenceError::Query)?;
+        pool.execute(sqlx::AssertSqlSafe(format!(
+            r#"drop database if exists "{}" with (force)"#,
+            self.name
+        )))
+        .await
+        .map_err(PersistenceError::Query)?;
         pool.close().await;
         Ok(())
     }

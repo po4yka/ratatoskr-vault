@@ -47,11 +47,11 @@ async fn a_fresh_database_receives_every_named_table() {
     let fixture = test_database().await;
 
     for table in REQUIRED_TABLES {
-        let present: Option<String> =
-            sqlx::query_scalar(&format!("select to_regclass('git_vault.{table}')::text"))
-                .fetch_one(fixture.pool())
-                .await
-                .expect("the catalogue query must run");
+        let present: Option<String> = sqlx::query_scalar("select to_regclass($1)::text")
+            .bind(format!("git_vault.{table}"))
+            .fetch_one(fixture.pool())
+            .await
+            .expect("the catalogue query must run");
         assert!(
             present.is_some(),
             "git_vault.{table} must exist after apply"
@@ -244,11 +244,11 @@ async fn current_schema_has_retention_deletion_evidence() {
     ];
     let mut missing = Vec::new();
     for table in required_tables {
-        let present: Option<String> =
-            sqlx::query_scalar(&format!("select to_regclass('git_vault.{table}')::text"))
-                .fetch_one(fixture.pool())
-                .await
-                .expect("retention table catalogue query must run");
+        let present: Option<String> = sqlx::query_scalar("select to_regclass($1)::text")
+            .bind(format!("git_vault.{table}"))
+            .fetch_one(fixture.pool())
+            .await
+            .expect("retention table catalogue query must run");
         if present.is_none() {
             missing.push(table);
         }
