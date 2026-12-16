@@ -30,9 +30,9 @@ ratatoskr-vault-http        = { version = "0.1.0", path = "crates/http" }
 # One revision for every `ratatoskr-*` git dependency: Cargo treats two revisions of one git
 # repository as two different crates, so a mixed pin would split the envelope types in two.
 # XR-021 CONTRACTS.md section S00 (contracts pin).
-ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 
 # ---- process confinement ----
 # Process-group signalling for the Git runner (kill on deadline/overflow). Safe wrappers over
@@ -52,7 +52,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 # ---- async runtime and HTTP ----
 tokio      = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
 axum       = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "tracing"] }
-http       = "1.5"
+http       = "1.6"
 
 # ---- message bus ----
 # The policy lane's NATS client. Only the pieces it uses: the ring TLS provider (the same crypto
@@ -60,17 +60,18 @@ http       = "1.5"
 # set as the other Ratatoskr services that consume a fixed durable.
 async-nats = { version = "0.53.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
 # Key generation for the authorization-enabled broker test only; async-nats already links it.
-nkeys = "0.4"
+nkeys = "0.6"
 
 # ---- off-host object storage ----
 # Apache's provider-neutral client gives Vault one reviewed S3-compatible implementation. Only
 # S3, reqwest/rustls transport, and ring signing are enabled: no provider SDK, filesystem backend,
 # metadata credential discovery, or second native crypto stack.
-object_store = { version = "0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
+object_store = { version = "0.14.3", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 # Feature-unification selector for object_store's reqwest transport. It reuses the workspace's
 # existing rustls/ring provider and avoids OpenSSL and aws-lc-sys native build dependencies.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Exact pin: 0.23.48+ deprecates rustls::crypto::ring::default_provider, which blobstore calls; move to aws-lc-rs (owner decision pending) before lifting it.
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 futures-util = "0.3.34"
 
 # ---- configuration ----
@@ -88,8 +89,8 @@ opentelemetry_sdk  = { version = "0.33", features = ["rt-tokio", "trace"] }
 # REFUSES to build for an `https://` endpoint, so a deployment pointed at a TLS collector would
 # exit 1 at startup while `.env.example` advertises the scheme.
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots", "tls-webpki-roots"] }
-metrics                        = "0.24"
-metrics-exporter-prometheus    = { version = "0.18", default-features = false }
+metrics                        = "0.25"
+metrics-exporter-prometheus    = { version = "0.19", default-features = false }
 
 # ---- identifiers ----
 # v7 for internally minted identity; the database stores the same bytes. v5 for the policy feed:
