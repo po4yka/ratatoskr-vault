@@ -108,7 +108,7 @@ impl ReplicaStore {
         if target.is_empty() || config.max_object_bytes == 0 {
             return Err(ReplicaError::InvalidInput);
         }
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
+        let _already_installed = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let allow_http = config.endpoint.scheme() == "http";
         let client_options = ClientOptions::new()
             .with_allow_http(allow_http)

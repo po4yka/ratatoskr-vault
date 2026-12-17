@@ -46,7 +46,7 @@ nix = { version = "0.32", default-features = false, features = ["signal"] }
 # ledger to record (DEVELOPMENT status: no migrations; a schema change edits `schema.sql` in place).
 # `json` is named explicitly: from 0.9 the `postgres` feature no longer turns on JSON(B) encoding.
 sqlx = { version = "0.9.1", default-features = false, features = [
-    "runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "json",
+    "runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "json",
 ] }
 
 # ---- async runtime and HTTP ----
@@ -55,23 +55,22 @@ axum       = { version = "0.8", default-features = false, features = ["http1", "
 http       = "1.6"
 
 # ---- message bus ----
-# The policy lane's NATS client. Only the pieces it uses: the ring TLS provider (the same crypto
-# stack as everything else here, no aws-lc-sys), JetStream, and nkey authentication. Same feature
+# The policy lane's NATS client. Only the pieces it uses: the aws-lc-rs TLS provider (the same
+# crypto stack as everything else here), JetStream, and nkey authentication. Same feature
 # set as the other Ratatoskr services that consume a fixed durable.
-async-nats = { version = "0.53.0", default-features = false, features = ["ring", "jetstream", "nkeys"] }
+async-nats = { version = "0.53.0", default-features = false, features = ["aws-lc-rs", "jetstream", "nkeys"] }
 # Key generation for the authorization-enabled broker test only; async-nats already links it.
 nkeys = "0.6"
 
 # ---- off-host object storage ----
 # Apache's provider-neutral client gives Vault one reviewed S3-compatible implementation. Only
-# S3, reqwest/rustls transport, and ring signing are enabled: no provider SDK, filesystem backend,
+# S3, reqwest/rustls transport, and aws-lc-rs signing are enabled: no provider SDK, filesystem backend,
 # metadata credential discovery, or second native crypto stack.
-object_store = { version = "0.14.3", default-features = false, features = ["aws-base", "reqwest", "ring"] }
+object_store = { version = "0.14.3", default-features = false, features = ["aws-base", "reqwest", "aws-lc-rs"] }
 # Feature-unification selector for object_store's reqwest transport. It reuses the workspace's
-# existing rustls/ring provider and avoids OpenSSL and aws-lc-sys native build dependencies.
+# existing rustls/aws-lc-rs provider and avoids OpenSSL.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-# Exact pin: 0.23.48+ deprecates rustls::crypto::ring::default_provider, which blobstore calls; move to aws-lc-rs (owner decision pending) before lifting it.
-rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 futures-util = "0.3.34"
 
 # ---- configuration ----
@@ -88,7 +87,7 @@ opentelemetry_sdk  = { version = "0.33", features = ["rt-tokio", "trace"] }
 # The three `tls-*` features are load-bearing, not defensive: without a TLS feature the exporter
 # REFUSES to build for an `https://` endpoint, so a deployment pointed at a TLS collector would
 # exit 1 at startup while `.env.example` advertises the scheme.
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots", "tls-webpki-roots"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace", "tls-aws-lc", "tls-roots", "tls-webpki-roots"] }
 metrics                        = "0.25"
 metrics-exporter-prometheus    = { version = "0.19", default-features = false }
 
@@ -103,7 +102,7 @@ serde      = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror  = "2.0"
 sha2       = "0.11"
-ring       = "0.17"
+aws-lc-rs  = "1.20"
 
 # ---- dev only ----
 tower = { version = "0.5", default-features = false, features = ["util"] }
