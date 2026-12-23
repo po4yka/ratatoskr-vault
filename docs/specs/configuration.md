@@ -1,0 +1,91 @@
+# Configuration
+
+The settings of the `ratatoskr-vault` process and the rules that stop a wrong deployment at startup. The
+operator sets them as environment variables.
+
+## Source and strictness
+
+- The environment is the only source. A name starts with `RATATOSKR__`, and `__` separates the levels:
+  `RATATOSKR__ADMIN__BIND` is `admin.bind`. There is no configuration file.
+- A variable with the prefix that names no setting stops the load, and so does a value of the wrong type. The
+  error names the key. This step stops at the first problem.
+- Validation then checks all rules and reports every violation at once: the key, the environment variable and
+  the rule, never the supplied value.
+- A secret has no `Display`, and `Debug` shows it redacted. No report and no debug output contains it.
+
+## Process
+
+Every name in the tables starts with `RATATOSKR__`.
+
+| Setting | Default | Rule |
+| --- | --- | --- |
+| `ADMIN__BIND` | `127.0.0.1:9570` | A socket address |
+| `DATABASE__URL` | none | Secret, `postgres://` or `postgresql://`. Optional |
+| `DATABASE__MAX_CONNECTIONS` | 10 | 1 to 100 |
+| `DATABASE__ACQUIRE_TIMEOUT_SECONDS` | 5 | 1 to 30 |
+| `SHUTDOWN__DRAIN_SECONDS` | 5 | 0 to 60 |
+| `SHUTDOWN__GRACE_SECONDS` | 25 | 1 to 120. Drain plus grace is at most 120 |
+| `TELEMETRY__LOG_FORMAT` | `json` | `json` or `pretty` |
+| `TELEMETRY__LOG_FILTER` | `info` | A valid filter directive |
+| `TELEMETRY__OTLP__ENDPOINT` | none | `http://` or `https://`. Optional |
+| `TELEMETRY__OTLP__TIMEOUT_SECONDS` | 5 | 1 to 60 |
+| `TELEMETRY__OTLP__HEADERS__<NAME>` | none | Secret. The name matches `^[a-z0-9-]{1,64}$` |
+
+- Without a database the process still serves the admin endpoints, and readiness has no `database` check.
+- Without an OTLP endpoint the process warns at startup and still creates real trace ids.
+
+## Policy bus
+
+- `BUS__URL` is a `nats://` or `tls://` address without credentials, path or query. It needs the database.
+- `BUS__NKEY_SEED_PATH` is an absolute path. A `tls://` address requires it.
+
+## Mirrors
+
+Without the `MIRROR__` section there is no mirror lifecycle.
+
+- `MIRROR__ROOT` and `MIRROR__WORK_ROOT` are absolute and different.
+- `MIRROR__PER_MIRROR_MAX_BYTES` and `MIRROR__GLOBAL_MAX_BYTES` are positive.
+- `MIRROR__MAX_CONCURRENT_OPERATIONS` is 4, and no other value is accepted.
+
+## Git LFS
+
+The `LFS__` section needs the mirror section.
+
+- `LFS__BINARY` is an absolute path.
+- `LFS__STAGE_MAX_BYTES` is positive and not above the per-mirror or the global byte limit.
+- `LFS__MAX_OBJECTS` and `LFS__OPERATION_TIMEOUT_SECONDS` are positive.
+
+## Verification and restore drills
+
+The `VERIFICATION__` section needs the mirror section.
+
+- `VERIFICATION__SCRATCH_ROOT` is absolute. Neither it and the mirror root nor it and the work root may be
+  equal or contain each other.
+- `VERIFICATION__VERIFICATION_FREQUENCY_SECONDS`, `VERIFICATION__DRILL_FREQUENCY_SECONDS`,
+  `VERIFICATION__SAMPLE_SIZE`, `VERIFICATION__SCRATCH_BYTE_BUDGET` and
+  `VERIFICATION__PER_DRILL_TIMEOUT_SECONDS` are positive.
+- `VERIFICATION__MAX_CONCURRENT` is 1 to 4.
+- `VERIFICATION__MANIFEST_SIGNING_SEED` is a secret of 64 lowercase hex characters.
+- `VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__<KEY_ID>` needs at least one entry. The key id is a SHA-256
+  value and the entry is an Ed25519 public key in 64 lowercase hex characters.
+
+## Off-host replicas
+
+Each enabled target is `REPLICAS__TARGETS__<TARGET>__` plus these names. A disabled target is not validated.
+
+| Name | Rule |
+| --- | --- |
+| `ENDPOINT` | An `https` S3-compatible origin without credentials or a path. `http` only for a loopback host |
+| `BUCKET`, `REGION` | Required |
+| `KEY_PREFIX` | Optional, empty by default |
+| `ENABLED`, `REQUIRED` | `true` by default |
+| `ACCESS_KEY`, `SECRET_ACCESS_KEY` | Required secrets |
+| `SESSION_TOKEN` | Optional secret |
+| `CONNECT_TIMEOUT_SECONDS`, `REQUEST_TIMEOUT_SECONDS`, `ATTEMPT_TIMEOUT_SECONDS` | Positive |
+| `MAX_OBJECT_BYTES`, `MAX_BACKLOG_ITEMS`, `MAX_BACKLOG_BYTES` | Positive |
+| `MAX_CONCURRENT` | 1 to 4 |
+
+The S3 client is built from these values only. Vault never reads credential files, instance metadata,
+container metadata or a credential chain of the provider.
+
+Tests: `crates/core/tests/config_strictness.rs`, `services/vault/tests/boot.rs`.

@@ -1,5 +1,5 @@
 //! The hostile-repository suite: generated fixtures attacking the runner, each proving one
-//! containment property from `openspec/specs/git-execution`.
+//! containment property from `docs/specs/git-execution.md`.
 
 #![allow(
     clippy::expect_used,

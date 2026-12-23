@@ -1,0 +1,96 @@
+# Git execution
+
+How Vault runs the system Git and Git LFS binaries. No repository, URL, ref name or configuration can leave
+the limits that Vault sets. Every workflow that touches Git uses this runner.
+
+## Commands
+
+- Typed code builds an argument vector, and Vault starts the binary directly. No shell takes part.
+- The caller gives the runner a list of allowed subcommands. A subcommand outside the list is refused before a
+  process starts. The runner knows `init`, `version`, `fsck`, `fetch`, `rev-list`, `clone`, `show-ref`,
+  `bundle` and `ls-remote`.
+- Ref names, object ids and Git output are opaque data. They never become part of a command, a path or a
+  storage key. A ref name with shell metacharacters survives byte for byte.
+
+## Source URLs
+
+- A URL needs the scheme `https` or `file` and must not begin with `-`. `http://`, `ext::`, `gitserver::` and
+  an option such as `--upload-pack`, `--config` or `-c` are refused before a process starts.
+- Known limit: the environment sets `GIT_ALLOW_PROTOCOL=file`, so Git itself refuses an `https` transfer
+  today. Only `file` sources work.
+
+## Paths
+
+- Each path resolves inside a Vault-owned root at the time of use. An absolute path, a `..` that leaves the
+  root, and a symlink in any existing part of the path are refused, and nothing is created.
+- A mirror path comes from the internal target id. A name from the provider never becomes a path segment.
+- A caller can add denied roots. An operand inside one is refused before a process starts.
+
+## Environment
+
+- The child gets a fixed list of variables (`CHILD_ENV_KEYS`, plus fixed settings for Git LFS) and nothing
+  from the process environment of Vault.
+- System and global Git configuration, terminal prompts, askpass programs and pagers are disabled.
+- Every call sets `core.hooksPath` to `/dev/null`. A hook of the repository never runs, whatever its own
+  configuration says.
+
+## Limits
+
+- Every call has a wall-clock deadline and a byte cap for each output stream.
+- At the deadline the whole process group is killed and reaped, and the call reports `Timeout`.
+- A stream above its cap kills the group. The error `OutputLimitExceeded` names the stream, and at most the cap
+  is retained.
+- A cancelled call also kills the group, with all descendants.
+- A completed call reports the exit code, both streams, whether each one was truncated, and the duration.
+
+## Credentials
+
+- Git gets a credential only through the helper binary `git-credential-helper` and a secret file for one
+  operation. The helper answers with one `username=` line and one `password=` line and nothing else.
+- The file has mode 0600, in a run directory that is created with mode 0700, whatever the umask of the host
+  is. A run directory that already exists with wider permissions is refused with `CredentialWriteFailed`, and
+  Vault does not change its mode.
+- The secret appears in no argument and no environment variable. Each occurrence in the output becomes
+  `[redacted]` before the result leaves the runner.
+- The file is removed after the operation.
+
+## Integrity and errors
+
+- A failed `fsck` is `IntegrityCheckFailed` with an excerpt of at most 512 bytes. A partial clone with missing
+  promisor objects gives this error, never a success or a hang.
+- The other errors are `DisallowedSubcommand`, `SpawnFailed`, `InvalidSourceUrl`, `PathOutsideConfinement`,
+  `Timeout`, `OutputLimitExceeded` and `CredentialWriteFailed`.
+
+## Bundles and restore
+
+- The typed bundle operation always takes all refs and writes to a confined path.
+- Restore operations are bundle verification, a bare restore from a bundle, the listing of all refs and the
+  connectivity check. Their inputs stay in the artifact root and the drill scratch root, and the live mirror
+  root is a denied root.
+- In a restore every network transport, hook, filter, inherited configuration and credential helper is off.
+
+## Git LFS
+
+- Vault starts the configured `git-lfs` binary directly for four operations: the version, a fetch of all refs,
+  the list of referenced objects and the object check.
+- There is no checkout, hook or filter, and mirror, staging and object paths stay in Vault-owned roots. The
+  same environment, credential, deadline, output and process-group rules apply.
+- A cancelled operation returns a typed interruption with redacted output.
+
+## Wiki probe
+
+- Vault finds a wiki with `ls-remote` on `<repository>.wiki.git`, next to a validated repository URL.
+- The result is present, absent, authentication failure, timeout or another failure. Absent needs a clear
+  "not found" while access to the repository itself is proven. A failure without a class, and a wiki without
+  refs, never count as absence.
+- The probe creates no working tree and no file outside its run root.
+
+## Hostile fixtures
+
+The test suite builds its hostile repositories with a deterministic generator: two builds of one fixture have
+the same commit ids. A repository with blobs of several megabytes passes verification in the default limits.
+
+Tests: `crates/gitrunner/tests/allowlist.rs`, `crates/gitrunner/tests/bounds.rs`,
+`crates/gitrunner/tests/bundle.rs`, `crates/gitrunner/tests/credentials.rs`,
+`crates/gitrunner/tests/hostile_repositories.rs`, `crates/gitrunner/tests/lfs.rs`,
+`crates/gitrunner/tests/probe.rs`, `crates/gitrunner/tests/wiki.rs`.

@@ -9,6 +9,7 @@
 - `TESTING.md` — generated repos, corruption, interruption, and restore tests.
 - `ENGINEERING_RULES.md` — the detailed rules per subsystem that `AGENTS.md` points to.
 - `IMPLEMENTATION_PLAN.md` — ordered preservation vertical slices.
+- `specs/` — what each capability does today, one file per capability.
 - `adr/README.md` — decision process.
 
 Root: `README.md`, `AGENTS.md`, `DEVELOPMENT.md`, `SECURITY.md`.
