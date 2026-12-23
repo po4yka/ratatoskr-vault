@@ -454,13 +454,10 @@ fn decode_digest(hex: &str) -> Result<Vec<u8>, VaultError> {
         });
     }
     hex.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let [high_byte, low_byte] = pair else {
-                return Err(VaultError::InvalidDelivery {
-                    field: "restore_drill_report",
-                });
-            };
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high_byte, low_byte]| {
             let high = hex_value(*high_byte).ok_or(VaultError::InvalidDelivery {
                 field: "restore_drill_report",
             })?;

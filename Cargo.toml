@@ -13,7 +13,7 @@ members = [
 [workspace.package]
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.97"                       # equals the pinned toolchain; no MSRV promise we cannot check
+rust-version = "1.100"                      # equals the pinned toolchain; no MSRV promise we cannot check
 license      = "BSD-3-Clause"
 repository   = "https://github.com/po4yka/ratatoskr-vault"
 
@@ -30,9 +30,9 @@ ratatoskr-vault-http        = { version = "0.1.0", path = "crates/http" }
 # One revision for every `ratatoskr-*` git dependency: Cargo treats two revisions of one git
 # repository as two different crates, so a mixed pin would split the envelope types in two.
 # XR-021 CONTRACTS.md section S00 (contracts pin).
-ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
 
 # ---- process confinement ----
 # Process-group signalling for the Git runner (kill on deadline/overflow). Safe wrappers over
@@ -50,7 +50,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 
 # ---- async runtime and HTTP ----
-tokio      = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
+tokio      = { version = "1.55", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
 axum       = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "tracing"] }
 http       = "1.6"
 
@@ -95,7 +95,7 @@ metrics-exporter-prometheus    = { version = "0.19", default-features = false }
 # v7 for internally minted identity; the database stores the same bytes. v5 for the policy feed:
 # a delivery message id is derived from the command id and the repository reference, so a
 # redelivered command reproduces the same ids and the inbox dedups it (XR-021 S09).
-uuid = { version = "1.29", features = ["v5", "v7", "serde"] }
+uuid = { version = "1.30", features = ["v5", "v7", "serde"] }
 
 # ---- serialization and errors ----
 serde      = { version = "1.0", features = ["derive"] }

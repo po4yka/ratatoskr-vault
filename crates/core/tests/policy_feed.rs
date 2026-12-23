@@ -216,7 +216,10 @@ fn acknowledgements_are_complete_envelopes_for_both_outcomes() {
     assert_eq!(payload.outcome, PolicyOutcome::Accepted);
     assert_eq!(payload.acknowledged_policy_version, 7);
     assert_eq!(payload.last_applied_policy_version, 6);
-    assert!(payload.reasons.is_empty());
+    assert_eq!(
+        payload.reasons,
+        [] as [ratatoskr_backup_contracts::PolicyRejectionReason; 0]
+    );
 
     let rejected =
         acknowledgement_envelope(&command(5), event_id(), occurred_at(), &rejected_decision)

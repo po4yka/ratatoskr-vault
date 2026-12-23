@@ -449,12 +449,7 @@ fn decode_digest(encoded: &str) -> Result<Vec<u8>, VaultError> {
         });
     }
     let mut bytes = Vec::with_capacity(32);
-    for pair in encoded.as_bytes().chunks_exact(2) {
-        let [high, low] = pair else {
-            return Err(VaultError::InvalidDelivery {
-                field: "replica_digest",
-            });
-        };
+    for [high, low] in encoded.as_bytes().as_chunks::<2>().0 {
         let high = hex_value(*high).ok_or(VaultError::InvalidDelivery {
             field: "replica_digest",
         })?;

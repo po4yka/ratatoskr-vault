@@ -327,10 +327,11 @@ fn decode_key_hex(encoded: &str) -> Result<[u8; 32], crate::snapshot::ManifestEr
         return Err(crate::snapshot::ManifestError::InvalidVerificationKey);
     }
     let mut decoded = [0_u8; 32];
-    for (destination, pair) in decoded.iter_mut().zip(encoded.as_bytes().chunks_exact(2)) {
-        let [high_byte, low_byte] = pair else {
-            return Err(crate::snapshot::ManifestError::InvalidVerificationKey);
-        };
+    for (destination, pair) in decoded
+        .iter_mut()
+        .zip(encoded.as_bytes().as_chunks::<2>().0)
+    {
+        let [high_byte, low_byte] = pair;
         let high = key_hex_value(*high_byte)
             .ok_or(crate::snapshot::ManifestError::InvalidVerificationKey)?;
         let low = key_hex_value(*low_byte)

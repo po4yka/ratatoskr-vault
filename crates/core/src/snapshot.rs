@@ -358,10 +358,12 @@ fn decode_hex(encoded: &str) -> Option<Vec<u8>> {
     }
     encoded
         .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let high = hex_value(*pair.first()?)?;
-            let low = hex_value(*pair.get(1)?)?;
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| {
+            let high = hex_value(*high)?;
+            let low = hex_value(*low)?;
             Some((high << 4) | low)
         })
         .collect()

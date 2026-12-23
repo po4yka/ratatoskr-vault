@@ -184,7 +184,6 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
 /// It exists so an environment can be validated in CI or an init container before the process is
 /// allowed to start. Both outputs go to stderr: no subscriber exists yet, and the workspace
 /// forbids writing to stdout so that a stray line can never be mistaken for a log record.
-#[must_use]
 pub fn check_config() -> ExitCode {
     match ratatoskr_vault_core::config::load() {
         Ok(config) => {

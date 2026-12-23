@@ -267,8 +267,7 @@ impl GitRunner {
                 // Redact once, use everywhere: streams and excerpts both leave the crate.
                 let secrets = op
                     .credentials()
-                    .map(credentials::Credentials::secret_bytes)
-                    .unwrap_or_default();
+                    .map_or_default(credentials::Credentials::secret_bytes);
                 let stdout = outcome::redact_secrets(stdout, &secrets);
                 let stderr = outcome::redact_secrets(stderr, &secrets);
 

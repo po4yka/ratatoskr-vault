@@ -52,16 +52,21 @@ pub(crate) mod fixtures;
 
 /// Locates the compiled probe executable next to this test binary.
 ///
-/// Cargo names test binaries `<name>-<hash>` inside one directory, so the first regular file
-/// whose name starts with `probe-` is the probe.
+/// Cargo writes each test binary of a package to `<package>/<hash>/out/<name>-<hash>`, so the probe
+/// is in the `out` directory of a sibling unit; the newest one is the current build.
 pub(crate) fn probe_exe() -> PathBuf {
     let self_exe = std::env::current_exe().expect("current test binary must be locatable");
-    let dir = self_exe
-        .parent()
-        .expect("test binary has a parent directory");
-    let entries = std::fs::read_dir(dir).expect("the test binary directory must be readable");
+    let units = self_exe
+        .ancestors()
+        .nth(3)
+        .expect("test binary is inside a unit directory of its package");
+    let entries = std::fs::read_dir(units)
+        .expect("the package build directory must be readable")
+        .flatten()
+        .filter_map(|unit| std::fs::read_dir(unit.path().join("out")).ok())
+        .flat_map(Iterator::flatten);
     let mut newest = None;
-    for entry in entries.flatten() {
+    for entry in entries {
         let path = entry.path();
         // Cargo writes `probe-<hash>` for the binary next to `probe-<hash>.d` dep-info files
         // and object files; only the extensionless regular file is executable.
@@ -85,8 +90,8 @@ pub(crate) fn probe_exe() -> PathBuf {
         return path;
     }
     panic!(
-        "probe-<hash> executable not found next to {}",
-        self_exe.display()
+        "probe-<hash> executable not found under {}",
+        units.display()
     );
 }
 
