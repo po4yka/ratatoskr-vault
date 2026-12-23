@@ -1,9 +1,9 @@
 # Developing Ratatoskr Vault
 
 > Status: Implemented (foundation through retention and staged deletion)
-> Last reviewed: 2026-08-28
+> Last reviewed: 2026-12-23
 
-The service foundation exists: a Rust workspace with typed configuration, telemetry, the admin plane, and the first version of the `git_vault` schema. Desired-state reconciliation converges delivered policies into guarded target state, `crates/gitrunner` executes system Git and Git LFS binaries under structural confinement, and the local lifecycle performs initial clone and periodic fetch with four permits, finite combined byte reservations, cancellation checkpoints, and post-operation integrity evidence. Local immutable bundle snapshots, signed manifests, scheduled stored-byte verification, isolated Git/LFS restore drills, verified S3-compatible replicas, independently mirrored wiki sibling targets, deterministic retention, source-scoped pins, fixed-grace tombstones, local-first verified deletion, per-replica verified deletion, crash recovery, and append-only audit queries are implemented. Provider-API auxiliary collectors remain separately approval-gated and absent. Provider lifecycle management, legacy adoption, and event publication remain later plan items.
+The service foundation exists: a Rust workspace with typed configuration, telemetry, the admin plane, and the first version of the `git_vault` schema. Desired-state reconciliation converges delivered policies into guarded target state, `crates/gitrunner` executes system Git and Git LFS binaries under structural confinement, and the local lifecycle performs initial clone and periodic fetch with four permits, finite combined byte reservations, cancellation checkpoints, and post-operation integrity evidence. Local immutable bundle snapshots, signed manifests, scheduled stored-byte verification, isolated Git/LFS restore drills, verified S3-compatible replicas, independently mirrored wiki sibling targets, deterministic retention, source-scoped pins, fixed-grace tombstones, local-first verified deletion, per-replica verified deletion, crash recovery, and append-only audit queries are implemented. Provider-API auxiliary collectors remain separately approval-gated and absent. The process runs the operator plane and the backup-policy lane; mirror execution for the enrolled targets, provider lifecycle management, legacy adoption, and publication of any outbox event other than the policy acknowledgement remain later work.
 
 ## Toolchain
 
@@ -53,7 +53,7 @@ above.
 Notes on individual steps:
 
 - `cargo clippy` carries the size limits from `clippy.toml`: functions at most 100 code lines, signatures at most 7 arguments, blocks at most 5 deep. An exception is `#[expect(clippy::too_many_lines, reason = "...")]` at the site, never a raised number.
-- The file-length limit (850 tracked `.rs` lines) runs as the awk step between clippy and build in ci.yml; it has no local equivalent because it reads `git ls-files`.
+- The file-length limit (850 lines in a tracked `.rs` file) runs as the awk step between clippy and build in ci.yml. Run it locally with: `git ls-files -z "*.rs" | xargs -0 -r wc -l | awk '$2 != "total" && $1 > 850 { print; bad = 1 } END { exit bad }'`
 - The tests need the database above; they fail loudly when it is unreachable rather than skipping.
 
 ## Running the service
@@ -94,7 +94,7 @@ When the broker connection drops, or the consumer or relay task ends for any rea
 
 ## Git commands (runner, plan item 3)
 
-`crates/gitrunner` owns every Git process. Operations are typed argument vectors against a closed `Subcommand` allowlist; there is no shell anywhere between intent and `exec`. The exact command surface today:
+`crates/gitrunner` owns every Git process. Operations are typed argument vectors against a closed `Subcommand` allowlist; there is no shell anywhere between intent and `exec`. The mirror command surface:
 
 ```text
 git -c core.hooksPath=/dev/null clone --mirror <source-url> <confined-destination>
@@ -145,7 +145,7 @@ Terminal verification and drill reports are append-only rows. A failure enqueues
 `vault.snapshot.verification_failed.v1` or `vault.restore.failed.v1` in the same PostgreSQL
 transaction. No relay publishes these alert facts: the outbox is durable fleet evidence, not
 a claim that an alert was delivered. The only event the relay publishes is the
-backup-policy acknowledgement (see the next section).
+backup-policy acknowledgement (see "Message bus: the policy lane" above).
 
 ## Off-host replicas (plan item 7)
 
@@ -172,9 +172,11 @@ listing plus object GET/PUT and multipart create/upload/list/abort operations. E
 versioning, default encryption, and Object Lock/WORM where supported and operationally tested. An
 incomplete-multipart cleanup rule is recommended, but its age must exceed Vault's longest attempt;
 no lifecycle rule may expire completed objects before Vault retention authorizes deletion. Vault
-does not create bucket policy, lifecycle rules, or remote deletions in this plan item. Before a
-deployment claims the single-host-loss gap is closed, run a real-provider smoke test covering TLS,
-credentials, multipart behavior, re-download verification, and one replica-origin restore drill.
+does not create bucket policy or lifecycle rules. It deletes an exact replica key only through an
+authorized retention plan, and a deployment that runs that stage also needs object DELETE on the
+prefix. Before a deployment claims the single-host-loss gap is closed, run a real-provider smoke
+test covering TLS, credentials, multipart behavior, re-download verification, and one replica-origin
+restore drill.
 
 ## Local mirror lifecycle (plan item 4)
 
@@ -192,7 +194,7 @@ integrity failure degrades the target without overwriting its prior successful o
 
 ```bash
 cargo test --workspace --locked          # unit + integration + the binary boot test
-cargo test -p ratatoskr-vault-core       # configuration strictness and the error taxonomy only
+cargo test -p ratatoskr-vault-core       # configuration, state machine, manifests, retention; no database
 cargo test -p ratatoskr-vault-gitrunner  # confinement, bounds, credentials, hostile repositories
 ```
 

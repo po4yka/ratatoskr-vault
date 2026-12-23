@@ -3,8 +3,11 @@
 > Status: target architecture. The Rust service foundation, operator health plane, current
 > `git_vault` schema, CI gate, reconciliation, confined Git execution, and local mirror lifecycle
 > are implemented. Local immutable bundle snapshots, signed manifests, verification, restore
-> drills, verified S3-compatible off-host replicas, retention, tombstones, and staged deletion are
-> implemented; the remaining sections are planned.
+> drills, verified S3-compatible off-host replicas, retention, tombstones, staged deletion, Git LFS,
+> wiki sibling targets and the backup-policy lane are implemented; the remaining sections are planned.
+> The crate layout in section 3, the states `auth_required` and `quota_exceeded` in section 6, the
+> tool in section 14.3 and most message names in section 18 are target names that the tree does not
+> hold. `Cargo.toml` lists the current packages, and `schema.sql` the current states and event types.
 
 ## 1. Purpose
 
@@ -84,26 +87,37 @@ Workers may be split into runtime roles later, but they remain one bounded conte
 
 ## 4. Bounded context and data ownership
 
-Recommended schema:
+The current schema:
 
 ```text
 git_vault.targets
 git_vault.desired_state_revisions
 git_vault.mirrors
 git_vault.sync_runs
+git_vault.mirror_lifecycle_runs
+git_vault.mirror_quota_reservations
 git_vault.snapshots
 git_vault.snapshot_artifacts
+git_vault.lfs_snapshot_objects
 git_vault.manifests
 git_vault.integrity_checks
 git_vault.restore_drills
+git_vault.retention_policies
+git_vault.snapshot_pins
+git_vault.retention_evaluations
+git_vault.retention_candidates
+git_vault.tombstones
+git_vault.deletion_plans
+git_vault.physical_object_claims
+git_vault.retention_audit
+git_vault.storage_locations
 git_vault.replica_targets
 git_vault.replication_attempts
 git_vault.replica_placements
-git_vault.retention_policies
-git_vault.tombstones
-git_vault.storage_locations
+git_vault.deletion_stage_attempts
 git_vault.collector_runs
 git_vault.outbox
+git_vault.backup_policy_commands
 git_vault.inbox
 ```
 

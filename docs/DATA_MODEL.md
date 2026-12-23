@@ -2,12 +2,14 @@
 
 ## Owned schema: `git_vault.*`
 
-- `targets`, desired-state revisions, source references, pin/retention/status.
-- `mirror_runs`, refs/object summaries, tool versions, safe command results.
-- `snapshots`, artifacts, manifests, hashes, sizes, storage replicas.
-- `verification_runs`, `restore_drills`, comparison results and SLA status.
-- auxiliary collector runs/artifacts.
-- tombstones, deletion approvals/attempts, outbox/inbox.
+- `targets`, `desired_state_revisions`, source references, pin/retention/status.
+- `mirrors`, `sync_runs`, `mirror_lifecycle_runs`, `mirror_quota_reservations`.
+- `snapshots`, `snapshot_artifacts`, `lfs_snapshot_objects`, `manifests`, `snapshot_pins`.
+- `integrity_checks`, `restore_drills`, comparison results and SLA status.
+- `storage_locations`, `replica_targets`, `replication_attempts`, `replica_placements`.
+- `collector_runs` for the LFS and wiki collectors.
+- `retention_policies`, `retention_evaluations`, `retention_candidates`, `tombstones`, `deletion_plans`, `deletion_stage_attempts`, `physical_object_claims`, `retention_audit`.
+- `backup_policy_commands`, `outbox`, `inbox`.
 
 ## Constraints
 

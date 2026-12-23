@@ -5,6 +5,8 @@
 > **Status:** preservation through Git LFS and wiki sibling targets is implemented. A healthy bare
 > mirror produces an all-ref bundle and signed content-addressed manifest; LFS-enabled targets add
 > verified objects, and restore drills reconstruct them without source or live-mirror access.
+> These are library components with tests: the running process serves the operator plane and the
+> backup-policy lane, and it does not yet execute mirrors for the enrolled targets.
 > Provider-API auxiliary collectors remain approval-gated and absent.
 
 > [!IMPORTANT]
@@ -65,7 +67,7 @@ Vault independently reconciles that policy with actual storage. A successful pol
 
 ## Target state machine
 
-Planned target states:
+Target states:
 
 ```text
 requested
@@ -79,6 +81,7 @@ degraded
 paused
 excluded
 deleting
+deleted
 ```
 
 Every transition is explicit and auditable. Retry attempts, backoff, last successful fetch, last verified snapshot, and last restore drill are stored independently rather than inferred from nullable fields.
@@ -178,25 +181,38 @@ Each collector records independent completeness and warning status. Partial succ
 
 ## Data ownership
 
-Vault owns a `git_vault.*` PostgreSQL schema. Expected tables include:
+Vault owns a `git_vault.*` PostgreSQL schema. `schema.sql` creates these tables:
 
 ```text
-backup_targets
-backup_policies_observed
+targets
+desired_state_revisions
 mirrors
-mirror_attempts
+sync_runs
+mirror_lifecycle_runs
+mirror_quota_reservations
 snapshots
 snapshot_artifacts
+lfs_snapshot_objects
 manifests
-verification_runs
+integrity_checks
 restore_drills
+retention_policies
+snapshot_pins
+retention_evaluations
+retention_candidates
+tombstones
+deletion_plans
+physical_object_claims
+retention_audit
+storage_locations
 replica_targets
 replication_attempts
 replica_placements
-retention_actions
-storage_locations
-outbox_events
-inbox_events
+deletion_stage_attempts
+collector_runs
+outbox
+backup_policy_commands
+inbox
 ```
 
 Large mirrors live on a dedicated filesystem volume. Immutable snapshots and manifests use the shared content-addressed BlobStore under Vault-owned references. Database records never act as a substitute for checking that an artifact exists and verifies.
@@ -341,12 +357,9 @@ Per-target retries use bounded exponential backoff and circuit breaking. One dam
 
 ## Observability
 
-The implemented foundation exports:
-
-```text
-vault_build_info
-vault_readiness
-```
+The operator listener exports `vault_build_info` and `vault_readiness`, and the policy lane counts its
+publications in `vault_outbox_publications_total`. `crates/telemetry/src/metrics.rs` defines every
+instrument name, also those of the replication, collector and retention components.
 
 Replication, LFS/wiki collector, and retention telemetry uses only internal target ids plus closed
 collector/decision/stage/outcome/failure labels; repository names, digests, replica keys, remote
@@ -377,7 +390,7 @@ semantics, hostile fixtures, and rollout/rollback. Existing provider credentials
 ## Implementation plan
 
 The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Items
-1–8 are implemented; items 9–10 remain planned.
+1–9 are implemented; item 10 remains planned.
 
 ## Deployment
 

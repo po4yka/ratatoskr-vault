@@ -7,6 +7,7 @@
 - `DATA_MODEL.md` — `git_vault` schema and storage layout metadata.
 - `THREAT_MODEL.md` — hostile repository, process, storage, and deletion risks.
 - `TESTING.md` — generated repos, corruption, interruption, and restore tests.
+- `ENGINEERING_RULES.md` — the detailed rules per subsystem that `AGENTS.md` points to.
 - `IMPLEMENTATION_PLAN.md` — ordered preservation vertical slices.
 - `adr/README.md` — decision process.
 

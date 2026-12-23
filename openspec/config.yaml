@@ -6,9 +6,9 @@ references:
 context: |
   `ratatoskr-vault` — The durable backup and restore bounded context. It converges desired repository-backup policies into verified Git mirrors, immutable snapshots, content manifests, off-host copies and repeatable restore drills.
 
-  Stack: Rust/Tokio, system Git and Git LFS through structured process execution, SQLx/PostgreSQL, local and S3-compatible BlobStore, checksums and manifests, testcontainers, tracing, isolated filesystem and process test harnesses.
+  Stack: Rust/Tokio, system Git and Git LFS through structured process execution, SQLx/PostgreSQL, local and S3-compatible BlobStore, checksums and signed manifests, NATS JetStream, tracing, isolated filesystem and process test harnesses.
 
-  The service foundation exists: a five-package Rust workspace, strict finite configuration, structured telemetry, operator health routes, one editable git_vault schema, disposable-database tests, and CI. Reconciliation, Git execution, mirrors, snapshots, storage, restore, retention, and eventing remain planned.
+  A seven-package Rust workspace implements reconciliation, confined Git execution, mirrors, snapshots, manifests, LFS and wiki collection, off-host replicas, restore drills, retention and the backup-policy lane. The running process serves the operator plane and the policy lane only; mirror execution for the enrolled targets is planned. README.md under Project status lists what is implemented and what is not.
 
   The gate command list is the fenced block in DEVELOPMENT.md. That list and .github/workflows/ci.yml are one list, and a step in ci.yml fails when they differ, so change both or neither.
 
