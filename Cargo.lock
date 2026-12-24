@@ -2085,6 +2085,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatoskr-ai-archive-contracts"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "hex",
+ "ratatoskr-error-contracts",
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+]
+
+[[package]]
 name = "ratatoskr-backup-contracts"
 version = "0.1.0"
 source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
@@ -2095,6 +2112,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "ratatoskr-error-contracts"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "jiff",
+ "ratatoskr-identifiers",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -2127,6 +2159,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatoskr-operation-contracts"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "jiff",
+ "ratatoskr-ai-archive-contracts",
+ "ratatoskr-error-contracts",
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "ratatoskr-service-runtime"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "async-nats",
+ "futures-util",
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "ratatoskr-operation-contracts",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ratatoskr-vault"
 version = "0.1.0"
 dependencies = [
@@ -2138,6 +2208,7 @@ dependencies = [
  "ratatoskr-backup-contracts",
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
+ "ratatoskr-service-runtime",
  "ratatoskr-vault",
  "ratatoskr-vault-blobstore",
  "ratatoskr-vault-core",
@@ -2151,6 +2222,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "url",
  "uuid",
@@ -2210,11 +2282,13 @@ dependencies = [
  "http",
  "metrics",
  "metrics-exporter-prometheus",
+ "ratatoskr-service-runtime",
  "ratatoskr-vault-core",
  "ratatoskr-vault-persistence",
  "ratatoskr-vault-telemetry",
  "serde",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
 ]
@@ -2223,6 +2297,7 @@ dependencies = [
 name = "ratatoskr-vault-persistence"
 version = "0.1.0"
 dependencies = [
+ "ratatoskr-service-runtime",
  "ratatoskr-vault-core",
  "secrecy",
  "serde_json",

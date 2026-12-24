@@ -29,7 +29,7 @@ rows mean. This page lists the rules that the database itself enforces.
 | Verification | `integrity_checks`, `restore_drills` |
 | Replication | `replica_targets`, `replication_attempts`, `replica_placements` |
 | Retention | `retention_policies`, `snapshot_pins`, `retention_evaluations`, `retention_candidates`, `tombstones`, `deletion_plans`, `physical_object_claims`, `deletion_stage_attempts`, `retention_audit` |
-| Messages | `inbox`, `outbox`, `backup_policy_commands` |
+| Messages and events | `inbox`, `outbox`, `backup_policy_commands`, `events` |
 
 ## Targets and mirrors
 
@@ -62,7 +62,7 @@ rows mean. This page lists the rules that the database itself enforces.
 
 - A report is `passed` without a failure class or `failed` with one, and holds its snapshot, manifest,
   stages and times. It cannot change, so a retry is a new report.
-- A failed report and its outbox event commit together, or neither commits. The report id is unique, so a
+- A failed report and its event commit together, or neither commits. The report id is unique, so a
   replay of the same report fails and adds no second event.
 - A restore drill row is refused unless the network was disabled and the live mirror was not accessed.
 
@@ -92,21 +92,25 @@ rows mean. This page lists the rules that the database itself enforces.
 - Indexes on target and time and on snapshot and time serve the audit. The snapshot, artifact and manifest
   rows and the whole audit stay after the bytes are deleted.
 
-## Messages
+## Messages and events
 
-- The outbox accepts only `vault.target.state_changed.v1`, `vault.snapshot.verification_failed.v1`,
-  `vault.restore.failed.v1` and `vault.backup_policy.acknowledged.v1`. Its aggregate reference is text. It
-  also holds the attempt count, the last error class and the time of the next attempt.
+- `outbox` and `inbox` are the tables of `ratatoskr-service-runtime`. A test compares them with the definition
+  of that crate. Vault adds one check: the outbox accepts only the subject
+  `evt.vault.backup_policy.acknowledged.v1`.
+- The consumer name of an inbox row is the source of the delivery, for example `github-policy`.
+- `events` holds the facts that Vault records and does not publish: `vault.target.state_changed.v1`,
+  `vault.snapshot.verification_failed.v1` and `vault.restore.failed.v1`. The fleet has no contract and no
+  broker right for them. The aggregate reference is text.
 - `backup_policy_commands` holds the command id, the policy version, the outcome, the rejection code and the
   outbox id of the answer. A policy version has at most one accepted command.
 
 ## Append-only evidence
 
 Triggers refuse an update and a delete on `integrity_checks`, `restore_drills`, `lfs_snapshot_objects`,
-`collector_runs`, `retention_evaluations`, `retention_candidates`, `retention_audit` and
-`backup_policy_commands`. Pins, tombstones, plans, claims, replication attempts and deletion stages accept
-only the move to their next state, and no delete. For snapshots, artifacts and manifests there is no trigger:
-Vault writes them once and later changes only the snapshot status.
+`collector_runs`, `retention_evaluations`, `retention_candidates`, `retention_audit`,
+`backup_policy_commands` and `events`. Pins, tombstones, plans, claims, replication attempts and deletion
+stages accept only the move to their next state, and no delete. For snapshots, artifacts and manifests there
+is no trigger: Vault writes them once and later changes only the snapshot status.
 
 Tests: `crates/persistence/tests/schema.rs`, `crates/persistence/tests/snapshots.rs`,
 `crates/persistence/tests/replication.rs`, `crates/persistence/tests/restore_verification.rs`,

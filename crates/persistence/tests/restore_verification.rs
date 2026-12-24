@@ -77,12 +77,12 @@ async fn failed_drill_report_and_alert_fact_commit_atomically_and_remain_immutab
     assert!(!stored.7);
     let event: (String, String, String) = sqlx::query_as(
         "select event_type, aggregate_id, payload->>'failure_class'
-         from git_vault.outbox where aggregate_id = $1",
+         from git_vault.events where aggregate_id = $1",
     )
     .bind(drill_id.to_string())
     .fetch_one(fixture.pool())
     .await
-    .expect("alert-worthy outbox fact");
+    .expect("alert-worthy event");
     assert_eq!(event.0, "vault.restore.failed.v1");
     assert_eq!(event.1, drill_id.to_string());
     assert_eq!(event.2, "ref_mismatch");

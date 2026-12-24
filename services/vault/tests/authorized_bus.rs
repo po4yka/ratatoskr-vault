@@ -18,7 +18,6 @@
 )]
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream::{self, consumer};
@@ -34,7 +33,7 @@ use ratatoskr_vault::test_support::{
 };
 use ratatoskr_vault_core::config::BusConfig;
 use ratatoskr_vault_core::policy_feed::{PolicyDecision, acknowledgement_envelope};
-use ratatoskr_vault_http::{CheckName, CheckState, RuntimeState};
+use ratatoskr_vault_http::{CheckState, RuntimeState};
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use uuid::Uuid;
 
@@ -304,14 +303,13 @@ async fn the_shipped_lane_runs_under_the_vault_identity() {
     let seed_path = directory.join("vault.nkey");
     std::fs::write(&seed_path, &vault_seed).expect("the seed file");
     let fixture = TestDatabase::create().await.expect("a disposable database");
-    let health = Arc::new(RuntimeState::new());
+    let health = RuntimeState::new();
     let bus = BusConfig {
         url: broker.url(),
         nkey_seed_path: Some(seed_path),
     };
-    let tasks = policy_bus::start(fixture.database.clone(), &bus, Arc::clone(&health))
-        .await
-        .expect("the lane starts under the Vault identity");
+    let window = Duration::from_secs(20);
+    let task = policy_bus::start(fixture.database.clone(), bus, &health, window);
 
     let command_id = Uuid::now_v7();
     let command = command_bytes(command_id, 1, &[REPO_A]).expect("a command");
@@ -337,8 +335,7 @@ async fn the_shipped_lane_runs_under_the_vault_identity() {
     let published = loop {
         let published: i64 = sqlx::query_scalar(
             "select count(*) from git_vault.outbox
-             where event_type = 'vault.backup_policy.acknowledged.v1'
-               and published_at is not null",
+             where published_at is not null",
         )
         .fetch_one(fixture.pool())
         .await
@@ -352,7 +349,7 @@ async fn the_shipped_lane_runs_under_the_vault_identity() {
     let checks = health.checks();
     let bus = checks
         .iter()
-        .find(|check| check.name == CheckName::Bus)
+        .find(|check| check.name == "bus")
         .expect("a configured bus is a named readiness check");
     assert_eq!(
         bus.state,
@@ -365,9 +362,8 @@ async fn the_shipped_lane_runs_under_the_vault_identity() {
         "the lane must not touch anything outside its permissions\n{log}"
     );
 
-    for task in &tasks {
-        task.abort();
-    }
+    health.stop().cancel();
+    task.await.expect("the lane stops when it is told to");
     fixture.cleanup().await.expect("cleanup");
     let _ = std::fs::remove_dir_all(&directory);
 }

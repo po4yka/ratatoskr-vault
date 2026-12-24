@@ -23,7 +23,7 @@ use ratatoskr_event_envelope::{CommandEnvelope, EventEnvelope};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::policy_bus::{COMMAND_SUBJECT, COMMANDS_STREAM, DURABLE, EVENTS_STREAM};
+use crate::policy_bus::{COMMANDS_STREAM, DURABLE, EVENTS_STREAM, POLICY_COMMAND_SUBJECT};
 
 /// The shared development broker the integration tests use when they do not spawn their own.
 ///
@@ -66,7 +66,7 @@ pub async fn provision_topology(client: &async_nats::Client) -> Result<jetstream
         .create_consumer_on_stream(
             consumer::pull::Config {
                 durable_name: Some(DURABLE.to_owned()),
-                filter_subject: COMMAND_SUBJECT.to_owned(),
+                filter_subject: POLICY_COMMAND_SUBJECT.to_owned(),
                 ack_policy: consumer::AckPolicy::Explicit,
                 ack_wait: Duration::from_secs(30),
                 max_deliver: -1,
@@ -141,7 +141,7 @@ pub async fn publish_command(
     let mut headers = HeaderMap::new();
     headers.insert("Nats-Msg-Id", message_id);
     let ack = context
-        .publish_with_headers(COMMAND_SUBJECT, headers, payload.into())
+        .publish_with_headers(POLICY_COMMAND_SUBJECT, headers, payload.into())
         .await
         .map_err(|error| format!("the command was not published: {error}"))?
         .await
@@ -354,26 +354,44 @@ impl Broker {
         write_configuration(directory, port, extra)?;
 
         let log = directory.join("nats.log");
-        let output = File::create(&log)
-            .map_err(|error| format!("the broker log was not created: {error}"))?;
-        let errors = output
-            .try_clone()
-            .map_err(|error| format!("the broker log was not shared: {error}"))?;
-        let child = Command::new("nats-server")
-            .arg("-c")
-            .arg(directory.join("nats.conf"))
-            .stdout(Stdio::from(output))
-            .stderr(Stdio::from(errors))
-            .spawn()
-            .map_err(|error| format!("nats-server did not start (is it installed?): {error}"))?;
         let mut broker = Self {
-            child,
+            child: Self::launch(directory, &log)?,
             port,
             log,
             directory: directory.to_owned(),
         };
         broker.wait_until_listening()?;
         Ok(broker)
+    }
+
+    /// Starts a server on the configuration in `directory`, with its output appended to `log`.
+    fn launch(directory: &Path, log: &Path) -> Result<Child, String> {
+        let output = File::options()
+            .create(true)
+            .append(true)
+            .open(log)
+            .map_err(|error| format!("the broker log was not opened: {error}"))?;
+        let errors = output
+            .try_clone()
+            .map_err(|error| format!("the broker log was not shared: {error}"))?;
+        Command::new("nats-server")
+            .arg("-c")
+            .arg(directory.join("nats.conf"))
+            .stdout(Stdio::from(output))
+            .stderr(Stdio::from(errors))
+            .spawn()
+            .map_err(|error| format!("nats-server did not start (is it installed?): {error}"))
+    }
+
+    /// Starts the server again after [`Broker::stop`], on the same port and configuration. A
+    /// stream with memory storage is gone.
+    ///
+    /// # Errors
+    ///
+    /// A description of why the server did not start.
+    pub fn restart(&mut self) -> Result<(), String> {
+        self.child = Self::launch(&self.directory, &self.log)?;
+        self.wait_until_listening()
     }
 
     fn wait_until_listening(&mut self) -> Result<(), String> {

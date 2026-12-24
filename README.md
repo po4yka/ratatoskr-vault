@@ -210,6 +210,7 @@ replication_attempts
 replica_placements
 deletion_stage_attempts
 collector_runs
+events
 outbox
 backup_policy_commands
 inbox
@@ -357,8 +358,8 @@ Per-target retries use bounded exponential backoff and circuit breaking. One dam
 
 ## Observability
 
-The operator listener exports `vault_build_info` and `vault_readiness`, and the policy lane counts its
-publications in `vault_outbox_publications_total`. `crates/telemetry/src/metrics.rs` defines every
+The operator listener exports `vault_build_info` and `vault_readiness`, and `vault_outbox_undeliverable`
+counts the messages that the relay gave up. `crates/telemetry/src/metrics.rs` defines every
 instrument name, also those of the replication, collector and retention components.
 
 Replication, LFS/wiki collector, and retention telemetry uses only internal target ids plus closed
@@ -394,7 +395,7 @@ The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATIO
 
 ## Deployment
 
-Vault connects to the one database of the deployment target, `ratatoskr`, as its own role, `ratatoskr_vault`, and owns the schema `git_vault` in it. Provisioning order on the host: Platform's `deploy/postgres/01-database-and-roles.sql` creates the database; a PostgreSQL administrator then runs this repository's `deploy/postgres/role.sql` (it creates the role without a password and grants `connect` and `create` on `ratatoskr`; the password is set separately with `\password ratatoskr_vault`); `deploy/systemd/vault.conf.example` names the resulting URL, `postgres://ratatoskr_vault:CHANGE-ME@127.0.0.1:5432/ratatoskr`, and the nkey seed `/etc/ratatoskr/vault.nkey`. The first start applies `schema.sql` to the database because `git_vault` does not exist yet, and a later start finds the schema and leaves it alone. The `compose.yaml` of this repository, `.env.example` and the examples in `DEVELOPMENT.md` use their own development database `vault` with the role `vault`; that is a development convenience and not the deployment shape.
+Vault connects to the one database of the deployment target, `ratatoskr`, as its own role, `ratatoskr_vault`, and owns the schema `git_vault` in it. Provisioning order on the host: Platform's `deploy/postgres/01-database-and-roles.sql` creates the database; a PostgreSQL administrator then runs this repository's `deploy/postgres/role.sql` (it creates the role without a password and grants `connect` and `create` on `ratatoskr`; the password is set separately with `\password ratatoskr_vault`); `deploy/systemd/vault.conf.example` names the resulting URL, `postgres://ratatoskr_vault:CHANGE-ME@127.0.0.1:5432/ratatoskr`, and the nkey seed `/etc/ratatoskr/vault.nkey`. `deploy/systemd/ratatoskr-vault.service` is the unit and `deploy/sysusers.d/ratatoskr-vault.conf` declares its user. The first start applies `schema.sql` to the database because `git_vault` does not exist yet, and a later start finds the schema and leaves it alone. The `compose.yaml` of this repository, `.env.example` and the examples in `DEVELOPMENT.md` use their own development database `vault` with the role `vault`; that is a development convenience and not the deployment shape.
 
 On the bus the service connects with the inbox prefix `_INBOX_vault`, and `deploy/nats/identity.conf` (the copy of its stanza in the reviewed ACL) lets it subscribe to `_INBOX_vault.>` only. A Vault build and an ACL that disagree on the prefix cannot complete JetStream requests: the call times out, so NATS is reloaded and the services of one snapshot are deployed together.
 
@@ -402,7 +403,7 @@ On the bus the service connects with the inbox prefix `_INBOX_vault`, and `deplo
 
 `ratatoskr-workspace` pins Vault (`workspace.toml`, `workspace.lock`) and declares its dependencies: the Contracts backup and blob-transfer contracts, Platform, and GitHub, whose desired backup policy command Vault consumes and whose policy acknowledgement Vault publishes. The workspace harness checks several facts about this repository on every run: the operator listener port 9570 against the port table, the byte equality of `deploy/nats/identity.conf` with the VAULT stanza of Platform's reviewed NATS ACL, the Edge-provisioned durable `ratatoskr_vault_backup_policy` against the durable table, and that Edge's route for the Vault domain API (port 8093) has no implementing listener. Vault serves only its operator listener today; the domain API behind that route does not exist.
 
-The evidence that the policy lane works is Vault's own tests: a real `nats-server` that enforces the VAULT stanza and a disposable PostgreSQL database run the shipped lane from command to published acknowledgement (`services/vault/tests/authorized_bus.rs`, `policy_bus.rs`, `policy_bus_process.rs`). No composed GitHub-to-Vault integration profile exists under the workspace `integration/` directory, and the native smoke of changeset XR-021 did not report a result for the GitHub flow, so the hop from a running GitHub service to a running Vault has not been exercised end to end. Future system integration tests must include real temporary repositories, corruption fixtures, off-host emulation, and verified restore scenarios. Vault runs without a bus, and then needs neither Edge nor GitHub; with a bus configured it needs Edge to have provisioned the durable before its first start.
+The evidence that the policy lane works is Vault's own tests: a real `nats-server` that enforces the VAULT stanza and a disposable PostgreSQL database run the shipped lane from command to published acknowledgement (`services/vault/tests/authorized_bus.rs`, `policy_bus.rs`, `policy_bus_process.rs`). No composed GitHub-to-Vault integration profile exists under the workspace `integration/` directory, and the native smoke of changeset XR-021 did not report a result for the GitHub flow, so the hop from a running GitHub service to a running Vault has not been exercised end to end. Future system integration tests must include real temporary repositories, corruption fixtures, off-host emulation, and verified restore scenarios. Vault runs without a bus, and then needs neither Edge nor GitHub; with a bus configured it is not ready until Edge has provisioned the durable.
 
 ## Project status
 
@@ -410,13 +411,13 @@ Implemented so far: items 1–9, including explicitly enabled Git LFS object pre
 manifests and restore drills, off-host LFS artifact inventory, and independently mirrored wiki
 sibling targets. Verification and replication scheduling are deterministic and budget-aware;
 retention is deterministic, pin-aware, grace-bounded, local-first, and fully journaled. Terminal
-reports are append-only and alert-worthy failure facts enter the transactional outbox. The
+reports are append-only and alert-worthy failure facts are recorded in `git_vault.events`. The
 repository gate is `.github/workflows/ci.yml`; `DEVELOPMENT.md` documents the identical command list.
 
 Not yet implemented: provider-API auxiliary collectors (none approved), legacy adoption (10),
-provider bucket-policy/lifecycle automation, and relaying any outbox fact other than the
-backup-policy acknowledgement (`vault.target.state_changed.v1` and the alert facts stay in the
-outbox, unpublished, until their subjects and ACL entries exist). No code claims those
+provider bucket-policy/lifecycle automation, and publishing any fact other than the
+backup-policy acknowledgement (`vault.target.state_changed.v1` and the alert facts stay in
+`git_vault.events` until their subjects and ACL entries exist). No code claims those
 capabilities.
 
 The policy lane is implemented (the contract is XR-021 CONTRACTS.md sections S01 to S04 and S09):

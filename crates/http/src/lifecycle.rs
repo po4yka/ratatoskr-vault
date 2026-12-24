@@ -2,7 +2,9 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use ratatoskr_service_runtime::{ComponentState, Readiness};
 use ratatoskr_vault_telemetry::metrics::VAULT_READINESS;
+use tokio_util::sync::CancellationToken;
 
 /// No database is configured for this deployment.
 const DATABASE_ABSENT: u8 = 0;
@@ -10,20 +12,6 @@ const DATABASE_ABSENT: u8 = 0;
 const DATABASE_UP: u8 = 1;
 /// The last probe did not answer.
 const DATABASE_DOWN: u8 = 2;
-
-/// No message bus is configured for this deployment.
-const BUS_ABSENT: u8 = 0;
-/// The bus is connected and its consumer is verified.
-const BUS_UP: u8 = 1;
-/// The bus is configured and not connected.
-const BUS_DOWN: u8 = 2;
-
-/// The relay has not reported: no bus is configured, or the lane has not started.
-const PUBLISH_ABSENT: u8 = 0;
-/// The relay's last pass left no stuck acknowledgement.
-const PUBLISH_HEALTHY: u8 = 1;
-/// The relay is running but an acknowledgement is stuck behind refused publishes.
-const PUBLISH_FAILING: u8 = 2;
 
 /// The facts readiness is computed from.
 ///
@@ -37,13 +25,10 @@ pub struct RuntimeState {
     /// The database: 0 not configured, 1 answering, 2 not answering. Three states rather than a
     /// `bool`, because "no database" and "a database that is down" must not report the same thing.
     database: AtomicU8,
-    /// The message bus: 0 not configured, 1 connected, 2 not connected. Three states for the same
-    /// reason as the database.
-    bus: AtomicU8,
-    /// Whether the relay can publish what it owes: 0 not reported, 1 healthy, 2 failing. A relay
-    /// that keeps running but cannot publish is not a healthy publisher (XR-021 CONTRACTS.md
-    /// section R2-03), and it never stops the process; this fact only flips readiness.
-    bus_publish: AtomicU8,
+    /// The supervised tasks and the bus connection. Each one reports its own state.
+    components: Readiness,
+    /// Cancelled at the first shutdown signal: supervised work finishes its unit and stops.
+    stop: CancellationToken,
 }
 
 impl RuntimeState {
@@ -54,8 +39,8 @@ impl RuntimeState {
             startup_complete: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             database: AtomicU8::new(DATABASE_ABSENT),
-            bus: AtomicU8::new(BUS_ABSENT),
-            bus_publish: AtomicU8::new(PUBLISH_ABSENT),
+            components: Readiness::new(),
+            stop: CancellationToken::new(),
         };
         state.publish_readiness();
         state
@@ -92,44 +77,17 @@ impl RuntimeState {
         }
     }
 
-    /// Record whether the message bus is connected. Called by the policy lane: once when its
-    /// consumer is verified, and again whenever the connection is lost.
-    pub fn set_bus_connected(&self, connected: bool) {
-        self.bus
-            .store(if connected { BUS_UP } else { BUS_DOWN }, Ordering::Release);
-        self.publish_readiness();
-    }
-
-    /// Whether the bus is connected, or `None` when no bus is configured.
+    /// Where the supervised tasks and the bus connection report. A component is a check from the
+    /// moment it is registered.
     #[must_use]
-    pub fn bus_connected(&self) -> Option<bool> {
-        match self.bus.load(Ordering::Acquire) {
-            BUS_ABSENT => None,
-            state => Some(state == BUS_UP),
-        }
+    pub const fn components(&self) -> &Readiness {
+        &self.components
     }
 
-    /// Record whether the relay can publish. Called by the policy lane when it starts and by the
-    /// relay after each pass.
-    pub fn set_bus_publish_healthy(&self, healthy: bool) {
-        self.bus_publish.store(
-            if healthy {
-                PUBLISH_HEALTHY
-            } else {
-                PUBLISH_FAILING
-            },
-            Ordering::Release,
-        );
-        self.publish_readiness();
-    }
-
-    /// Whether the relay can publish, or `None` when it has not reported.
+    /// The token that stops the supervised tasks.
     #[must_use]
-    pub fn bus_publish_healthy(&self) -> Option<bool> {
-        match self.bus_publish.load(Ordering::Acquire) {
-            PUBLISH_ABSENT => None,
-            state => Some(state == PUBLISH_HEALTHY),
-        }
+    pub const fn stop(&self) -> &CancellationToken {
+        &self.stop
     }
 
     /// A shutdown signal arrived. Readiness fails immediately; the listeners stay open.
@@ -148,51 +106,28 @@ impl RuntimeState {
         let draining = self.draining.load(Ordering::Acquire);
         let started = self.startup_complete.load(Ordering::Acquire);
         let mut checks = vec![
-            Check {
-                name: CheckName::Drain,
-                state: CheckState::from_pass(!draining),
-                reason: draining.then_some(CheckReason::ShutdownRequested),
-            },
-            Check {
-                name: CheckName::Startup,
-                state: CheckState::from_pass(started),
-                reason: (!started).then_some(CheckReason::StartupIncomplete),
-            },
+            Check::own("drain", !draining, "shutdown_requested"),
+            Check::own("startup", started, "startup_incomplete"),
         ];
-
-        // An unconfigured database reports NO check at all, not a passing one: a passing check
-        // for something that does not exist is the readiness equivalent of an always-zero metric.
-        // The declaration order above is alphabetical by variant, so inserting at the front keeps
-        // the body stable without a sort.
-        for (name, reported, reason) in [
-            (
-                CheckName::Database,
-                self.database_reachable(),
-                CheckReason::DependencyUnavailable,
-            ),
-            (
-                CheckName::BusPublish,
-                self.bus_publish_healthy(),
-                CheckReason::PublishFailing,
-            ),
-            (
-                CheckName::Bus,
-                self.bus_connected(),
-                CheckReason::DependencyUnavailable,
-            ),
-        ] {
-            if let Some(up) = reported {
-                checks.insert(
-                    0,
-                    Check {
-                        name,
-                        state: CheckState::from_pass(up),
-                        reason: (!up).then_some(reason),
-                    },
-                );
-            }
+        // A database that is not configured reports NO check at all, not a passing one: a passing
+        // check for something that does not exist is the readiness equivalent of an always-zero
+        // metric.
+        if let Some(up) = self.database_reachable() {
+            checks.push(Check::own("database", up, "dependency_unavailable"));
         }
-
+        for (name, state) in self.components.components() {
+            let reason = match state {
+                ComponentState::Ready => None,
+                ComponentState::Down(reason) => Some(reason),
+                _ => Some("unknown"),
+            };
+            checks.push(Check {
+                name,
+                state: CheckState::from_pass(reason.is_none()),
+                reason,
+            });
+        }
+        checks.sort_by(|left, right| left.name.cmp(&right.name));
         checks
     }
 
@@ -205,8 +140,11 @@ impl RuntimeState {
             .all(|check| check.state == CheckState::Pass)
     }
 
-    /// `vault_readiness`, the aggregate of [`Self::checks`].
-    fn publish_readiness(&self) {
+    /// Sets `vault_readiness`, the aggregate of [`Self::checks`].
+    ///
+    /// A component changes its state without telling this type, so the metrics route calls this
+    /// before it renders.
+    pub(crate) fn publish_readiness(&self) {
         let value = if self.is_ready() { 1.0 } else { 0.0 };
         metrics::gauge!(VAULT_READINESS).set(value);
     }
@@ -221,31 +159,25 @@ impl Default for RuntimeState {
 /// One readiness check.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Check {
-    /// The logical name of the subject.
-    pub name: CheckName,
+    /// The logical name of the subject. Never a hostname, port, DSN or driver message.
+    pub name: String,
     /// Whether the subject passes.
     pub state: CheckState,
-    /// Why it does not, when it does not.
+    /// Why it does not, when it does not. A fixed class, NEVER a formatted dependency error: a
+    /// driver message can carry a host, a port, a user name and sometimes a password.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<CheckReason>,
+    pub reason: Option<&'static str>,
 }
 
-/// A logical token from a closed set. Never a hostname, port, DSN or driver message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum CheckName {
-    /// The message bus is connected and its consumer is verified. Present only when one is
-    /// configured.
-    Bus,
-    /// The relay can publish what it owes. Present only when a bus is configured.
-    BusPublish,
-    /// The database answers. Present only when one is configured.
-    Database,
-    /// No shutdown signal has arrived.
-    Drain,
-    /// Configuration, telemetry and every configured listener are up.
-    Startup,
+impl Check {
+    /// A check of a fact that this type holds itself.
+    fn own(name: &str, pass: bool, reason: &'static str) -> Self {
+        Self {
+            name: name.to_owned(),
+            state: CheckState::from_pass(pass),
+            reason: (!pass).then_some(reason),
+        }
+    }
 }
 
 /// Whether one check passes.
@@ -263,20 +195,4 @@ impl CheckState {
     fn from_pass(pass: bool) -> Self {
         if pass { Self::Pass } else { Self::Fail }
     }
-}
-
-/// A closed set. NEVER a formatted dependency error: a driver message can carry a host, a port,
-/// a user name and sometimes a password.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum CheckReason {
-    /// The process has not finished binding its listeners.
-    StartupIncomplete,
-    /// A shutdown signal arrived and this instance is draining.
-    ShutdownRequested,
-    /// The last probe of the database did not answer, or the bus is not connected.
-    DependencyUnavailable,
-    /// The relay's publishes are refused and an acknowledgement is stuck behind them.
-    PublishFailing,
 }

@@ -9,7 +9,7 @@
 - `storage_locations`, `replica_targets`, `replication_attempts`, `replica_placements`.
 - `collector_runs` for the LFS and wiki collectors.
 - `retention_policies`, `retention_evaluations`, `retention_candidates`, `tombstones`, `deletion_plans`, `deletion_stage_attempts`, `physical_object_claims`, `retention_audit`.
-- `backup_policy_commands`, `outbox`, `inbox`.
+- `backup_policy_commands`, `outbox`, `inbox`, and `events` for the facts that are not published.
 
 ## Constraints
 

@@ -12,11 +12,13 @@ axum.workspace     = true
 http.workspace     = true
 metrics.workspace  = true
 metrics-exporter-prometheus.workspace = true
+ratatoskr-service-runtime.workspace = true
 ratatoskr-vault-core.workspace = true
 ratatoskr-vault-persistence.workspace = true
 ratatoskr-vault-telemetry.workspace = true
 serde.workspace    = true
 tokio.workspace    = true
+tokio-util.workspace = true
 tracing.workspace  = true
 
 [dev-dependencies]

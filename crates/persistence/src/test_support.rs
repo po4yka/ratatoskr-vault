@@ -95,7 +95,7 @@ impl TestDatabase {
             .connect_with(options)
             .await
             .map_err(PersistenceError::Connect)?;
-        let database = Database { pool };
+        let database = Database::over(pool)?;
         database.apply_schema().await?;
 
         Ok(Self { database, name })

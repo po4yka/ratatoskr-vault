@@ -2,28 +2,27 @@
 //! it through the reconciliation cycle, and exactly one acknowledgement event answers it
 //! (XR-021 CONTRACTS.md sections S01 to S04 and S09).
 //!
-//! Two supervised tasks run beside the listeners. The consumer fetches the Edge-provisioned
-//! durable and decides each command; the relay publishes the acknowledgements those decisions
-//! left in the outbox, and nothing else. Either task returning before an orderly shutdown ends the
-//! process (S02 rule 5): the lane marks the bus check failed and the harness exits non-zero. A
-//! relay that keeps running but cannot publish only fails the `bus_publish` check (R2-03); it is
-//! never stopped for that.
+//! The connection, the consumer, the relay and their supervision come from
+//! `ratatoskr-service-runtime`. A part that stops working withdraws readiness and starts again;
+//! the process keeps serving.
 
 mod connection;
-mod consumer;
 mod handler;
-mod relay;
 
-pub use connection::connect_options;
+pub use connection::{BusConnectError, connect_options};
 
-use std::future::Future;
-use std::sync::Arc;
+use std::time::Duration;
 
+use ratatoskr_service_runtime::{
+    Component, ConsumerSpec, NatsPublisher, Relay, RelaySettings, Supervisor, connect_when_up,
+};
 use ratatoskr_vault_core::config::BusConfig;
 use ratatoskr_vault_http::RuntimeState;
 use ratatoskr_vault_persistence::Database;
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+pub use ratatoskr_vault_persistence::{ACKNOWLEDGEMENT_SUBJECT, POLICY_COMMAND_SUBJECT};
 
 /// The stream Edge provisions for commands.
 pub const COMMANDS_STREAM: &str = "ratatoskr_commands";
@@ -34,98 +33,59 @@ pub const EVENTS_STREAM: &str = "ratatoskr_events";
 /// The durable Edge provisions for this lane (S04).
 pub const DURABLE: &str = "ratatoskr_vault_backup_policy";
 
-/// The subject GitHub's policy command is published on.
-pub const COMMAND_SUBJECT: &str = "cmd.vault.backup_policy.apply_requested.v1";
+/// The ack wait Edge provisions (S04). A longer decision reports its progress to the broker.
+const ACK_WAIT: Duration = Duration::from_secs(30);
 
-/// The subject Vault's acknowledgement is published on.
-pub const ACKNOWLEDGEMENT_SUBJECT: &str = "evt.vault.backup_policy.acknowledged.v1";
-
-/// Why a lane task stopped. Every variant renders without an endpoint, a path, a credential or
-/// any message content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum LaneError {
-    /// The nkey seed file could not be read.
-    #[error("the nkey seed file could not be read; check RATATOSKR__BUS__NKEY_SEED_PATH")]
-    Seed,
-    /// The broker could not be reached or refused the identity.
-    #[error("the broker could not be reached; check RATATOSKR__BUS__URL and the nkey identity")]
-    Connect,
-    /// The durable is missing or differs from the contract.
-    #[error(
-        "the durable ratatoskr_vault_backup_policy is missing or differs from its contract; \
-         start Edge first, it provisions the durable"
-    )]
-    Durable,
-    /// The broker connection was lost.
-    #[error("the broker connection was lost")]
-    BusLost,
-    /// The database failed.
-    #[error("the database failed")]
-    Storage,
-    /// An outbox row the relay selected is not a publishable acknowledgement.
-    #[error("an outbox row is not a publishable acknowledgement")]
-    StoredEnvelope,
-}
-
-/// Connects, verifies the durable, and starts the consumer and the relay.
+/// Starts the lane in the background and returns at once. The process serves meanwhile, and the
+/// component `bus` is down until the first connection.
 ///
-/// # Errors
-///
-/// A safe description when the broker cannot be reached or the durable does not match the
-/// contract; the process must not start then.
-pub async fn start(
+/// The returned task ends after [`RuntimeState::stop`] is cancelled, when each part has finished
+/// its unit of work or `window` has passed.
+pub fn start(
     database: Database,
-    bus: &BusConfig,
-    health: Arc<RuntimeState>,
-) -> Result<Vec<JoinHandle<()>>, String> {
-    let connection = connection::connect(bus, &health)
-        .await
-        .map_err(|error| error.to_string())?;
-    let durable = consumer::verified(&connection.client)
-        .await
-        .map_err(|error| error.to_string())?;
-    health.set_bus_connected(true);
-    health.set_bus_publish_healthy(true);
-
-    let wake = Arc::new(Notify::new());
-    let consuming = tokio::spawn(supervised(
-        "consumer",
-        Arc::clone(&health),
-        consumer::run(
-            durable,
-            database.clone(),
-            Arc::clone(&wake),
-            connection.lost.clone(),
-        ),
-    ));
-    let relaying = tokio::spawn(supervised(
-        "relay",
-        Arc::clone(&health),
-        relay::run(
-            database,
-            async_nats::jetstream::new(connection.client),
-            wake,
-            connection.lost,
-            health,
-        ),
-    ));
-    Ok(vec![consuming, relaying])
+    bus: BusConfig,
+    state: &RuntimeState,
+    window: Duration,
+) -> JoinHandle<()> {
+    let mut tasks = Supervisor::new(state.components().clone(), state.stop().clone());
+    // Registered here, so the process cannot report ready before the lane has reported at all.
+    let connection = state.components().component("bus");
+    let stop = state.stop().clone();
+    tokio::spawn(async move {
+        join_bus(&mut tasks, &connection, &stop, &database, &bus).await;
+        stop.cancelled().await;
+        if let Err(error) = tasks.drain(window).await {
+            tracing::warn!(%error, "background work was aborted at the end of its window");
+        }
+    })
 }
 
-/// Runs one lane task to its end and reports it. A lane task has no orderly end of its own: the
-/// process stops it by aborting, so returning at all means its work has stopped, and the bus check
-/// fails before the harness starts draining.
-async fn supervised(
-    task: &'static str,
-    health: Arc<RuntimeState>,
-    work: impl Future<Output = Result<(), LaneError>>,
+/// Connects as soon as the bus answers, and then starts the relay and the consumer. Returns early
+/// when `stop` is cancelled first.
+async fn join_bus(
+    tasks: &mut Supervisor,
+    connection: &Component,
+    stop: &CancellationToken,
+    database: &Database,
+    bus: &BusConfig,
 ) {
-    let outcome = work.await;
-    health.set_bus_connected(false);
-    if let Err(error) = outcome {
-        tracing::error!(task, %error, "the policy lane stopped");
-    } else {
-        tracing::error!(task, "the policy lane stopped without an error");
-    }
+    let connected = connect_when_up(connection, stop, || Box::pin(connection::connect(bus))).await;
+    let Some(client) = connected else {
+        return;
+    };
+    tasks.spawn_relay(Relay::new(
+        database.pool().clone(),
+        database.outbox().clone(),
+        NatsPublisher::new(client.clone()),
+        RelaySettings {
+            // `backup_policy_commands` refers to the row of each answer, so none may be deleted.
+            keep_published: None,
+            ..RelaySettings::default()
+        },
+    ));
+    tasks.spawn_consumer(
+        client,
+        ConsumerSpec::new(COMMANDS_STREAM, DURABLE, [POLICY_COMMAND_SUBJECT], ACK_WAIT),
+        handler::PolicyProcessor::new(database.clone()),
+    );
 }

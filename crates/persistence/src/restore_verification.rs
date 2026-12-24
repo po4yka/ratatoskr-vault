@@ -164,7 +164,7 @@ impl Database {
         })
     }
 
-    /// Commits one terminal artifact-verification report and a failed-report outbox fact.
+    /// Commits one terminal artifact-verification report and a failed-report event.
     ///
     /// # Errors
     ///
@@ -211,8 +211,8 @@ impl Database {
                 "failure_class": report.failure_class,
             });
             sqlx::query(
-                "insert into git_vault.outbox
-                     (event_id, event_type, aggregate_type, aggregate_id, payload, created_at)
+                "insert into git_vault.events
+                     (event_id, event_type, aggregate_type, aggregate_id, payload, recorded_at)
                  values ($1, 'vault.snapshot.verification_failed.v1',
                          'snapshot_verification', $2, $3, now())",
             )
@@ -355,8 +355,8 @@ impl Database {
                 "failure_class": report.failure_class,
             });
             sqlx::query(
-                "insert into git_vault.outbox
-                     (event_id, event_type, aggregate_type, aggregate_id, payload, created_at)
+                "insert into git_vault.events
+                     (event_id, event_type, aggregate_type, aggregate_id, payload, recorded_at)
                  values ($1, 'vault.restore.failed.v1', 'restore_drill', $2, $3, now())",
             )
             .bind(Uuid::now_v7())

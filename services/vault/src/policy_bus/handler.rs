@@ -1,9 +1,11 @@
 //! What Vault decides about one policy command, as a function from bytes and the database to a
-//! disposition. The consumer owns the broker and applies the disposition (S02 rule 7).
+//! disposition. The consumer of the runtime crate owns the broker and applies the disposition
+//! (S02 rule 7).
 
 use ratatoskr_backup_contracts::VaultBackupPolicyApplyRequested;
 use ratatoskr_event_envelope::{CommandEnvelope, CommandPayload as _};
 use ratatoskr_identifiers::WireTimestamp;
+use ratatoskr_service_runtime::{Disposition, Incoming, Processor};
 use ratatoskr_vault_core::delivery::IncomingDelivery;
 use ratatoskr_vault_core::error::VaultError;
 use ratatoskr_vault_core::policy_feed::{
@@ -17,15 +19,28 @@ use crate::reconcile::{DeliverySource, run_cycle};
 /// The only producer allowed to send this command (S01).
 const PRODUCER: &str = "ratatoskr-github";
 
-/// How the broker message is settled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Disposition {
-    /// The outcome is durable.
-    Ack,
-    /// The input can never become valid.
-    Term,
-    /// A transient failure; redeliver after a short delay.
-    Nak,
+/// The processor of the policy durable.
+///
+/// Not the `InboxProcessor` of the crate: one command is several transactions, one for each
+/// repository. The ledger row of the command is what makes a redelivery harmless.
+#[derive(Debug)]
+pub(super) struct PolicyProcessor {
+    database: Database,
+}
+
+impl PolicyProcessor {
+    /// Decides commands against `database`.
+    pub(super) const fn new(database: Database) -> Self {
+        Self { database }
+    }
+}
+
+impl Processor for PolicyProcessor {
+    async fn process(&self, message: &Incoming) -> Disposition {
+        let disposition = handle_command(&self.database, &message.payload).await;
+        self.database.clean_up_inbox().await;
+        disposition
+    }
 }
 
 /// The deliveries one command produced, handed to the reconciliation cycle.
@@ -38,34 +53,25 @@ impl DeliverySource for Batch {
 }
 
 /// Decides one command. Never panics and never logs content: only a class token.
-pub(super) async fn handle_command(database: &Database, payload: &[u8]) -> Disposition {
+async fn handle_command(database: &Database, payload: &[u8]) -> Disposition {
     let (command, request) = match decode(payload) {
         Ok(decoded) => decoded,
-        Err(class) => {
-            tracing::warn!(
-                class,
-                "a policy command can never be valid and was terminated"
-            );
-            return Disposition::Term;
-        }
+        Err(class) => return Disposition::Reject(class),
     };
     match decide(database, &command, &request).await {
-        Ok(()) => Disposition::Ack,
+        Ok(()) => Disposition::Done,
         // A delivery the cycle cannot ingest at all (a version beyond the storage range) will not
         // improve on redelivery.
         Err(VaultError::InvalidDelivery { field }) => {
-            tracing::warn!(
-                field,
-                "a policy command carries an unusable value and was terminated"
-            );
-            Disposition::Term
+            tracing::warn!(field, "a policy command carries an unusable value");
+            Disposition::Reject("unusable_value")
         }
         Err(error) => {
             tracing::warn!(
                 ?error,
                 "a policy command failed transiently and will be redelivered"
             );
-            Disposition::Nak
+            Disposition::Retry
         }
     }
 }

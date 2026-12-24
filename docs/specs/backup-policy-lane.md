@@ -9,10 +9,11 @@ runs only when a bus is configured, and a bus without a database is a configurat
 - Vault consumes `vault.backup_policy.apply_requested.v1` through the durable consumer
   `ratatoskr_vault_backup_policy` on the stream `ratatoskr_commands`, subject
   `cmd.vault.backup_policy.apply_requested.v1`.
-- Edge provisions the durable, and Vault never creates it. At the start Vault checks the filter subject,
-  explicit acknowledgement, the 30-second acknowledgement wait and the unlimited delivery count. A
-  difference or an unreachable broker stops the start.
-- Vault reads up to 8 commands at a time and decides them one after another.
+- Edge provisions the durable, and Vault never creates it. Before it reads, Vault checks the filter subject,
+  explicit acknowledgement, the 30-second acknowledgement wait and the unlimited delivery count. A missing
+  or different durable fails readiness, and Vault looks again after 1 to 30 seconds.
+- Vault takes one command at a time. A command that needs longer than the acknowledgement wait reports its
+  progress, so the broker does not deliver it a second time meanwhile.
 - These commands are terminated, so they are not redelivered, and they write nothing: bytes that do not
   decode, another command type, a producer other than `ratatoskr-github`, a command with a tenant, and a
   value that Vault cannot use. The log names only a class.
@@ -50,22 +51,30 @@ deliveries and changes no target.
 - A redelivery of a decided command adds no inbox, revision, command or outbox row and no second answer. After
   a crash between the apply and the decision, the redelivery decides again with the same message ids.
 
+- Vault keeps the inbox row of a delivery for 8 days, one day longer than the streams keep a message. The
+  decision ledger stays, so a later redelivery is still harmless.
+
 ## The relay
 
-- The relay publishes only outbox rows of the type `vault.backup_policy.acknowledged.v1`, to
-  `evt.vault.backup_policy.acknowledged.v1`. Every other event type stays unpublished and unchanged.
+- The relay of `ratatoskr-service-runtime` publishes every row of the outbox. The table accepts only
+  `evt.vault.backup_policy.acknowledged.v1`. Facts without a subject on the bus are in
+  [`git_vault.events`](git-vault-schema.md#messages-and-events) and are not published.
 - `Nats-Msg-Id` is the event id. `published_at` is set only after JetStream confirms the publish.
-- A failed publish leaves the row unpublished, counts the attempt, stores the class
-  `publish_unacknowledged`, and delays the next attempt by 1, 2, 4 seconds and so on, up to 300 seconds.
-- A pass handles up to 16 rows. It starts on a new answer or after 1 second.
-- `vault_outbox_publications_total{outcome}` counts each attempted row as `published` or `failed`.
+- A failed publish leaves the row unpublished, counts the attempt, stores the class `publish_failed`, and
+  delays the next attempt by 2, 4, 8 seconds and so on, up to 300 seconds. Other rows do not wait for it.
+- A broker that denies the subject looks the same as one that does not answer. The log of the broker shows a
+  `Publish Violation`.
+- A message that is larger than the broker accepts is undeliverable. It is never tried again, and
+  `vault_outbox_undeliverable` counts it. No other failure ends the attempts.
+- Nothing deletes a published row. `git_vault.backup_policy_commands` is evidence and refers to the row of
+  each answer, so the relay keeps them (`keep_published: None`). The table grows by one small row for each
+  decided command.
 
 ## Readiness
 
-- `bus` fails when the connection to the broker is lost. The lane then ends, and the process exits non-zero.
-- `bus_publish` fails when the last pass failed for at least one row, and the oldest unpublished answer has at
-  least 3 failed attempts or is older than 300 seconds. It passes again when no unpublished answer has a
-  recorded failure. A failed check stops neither the relay nor the process.
+[Operator health](operator-health.md) lists the checks of the lane. `outbox` fails when the oldest unpublished
+answer has at least 3 failed attempts, or failed once and is older than 300 seconds. A failed check stops
+neither the relay nor the process.
 
 ## Identity and deployment files
 
@@ -84,4 +93,4 @@ deliveries and changes no target.
 
 Tests: `services/vault/tests/policy_bus.rs`, `services/vault/tests/policy_bus_process.rs`,
 `services/vault/tests/authorized_bus.rs`, `services/vault/tests/boot.rs`, `crates/core/tests/policy_feed.rs`,
-`crates/persistence/tests/policy_state.rs`, `crates/persistence/tests/outbox_relay.rs`.
+`crates/persistence/tests/policy_state.rs`, `crates/persistence/tests/messaging_tables.rs`.

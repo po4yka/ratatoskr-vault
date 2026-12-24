@@ -66,9 +66,9 @@ exact refs. The workflow exists as a library with tests, and the binary does not
 | `replica_unavailable` | The replica cannot supply the bytes |
 | `lfs_invalid` | An LFS object is missing or wrong |
 
-A failed report commits together with one outbox event: `vault.snapshot.verification_failed.v1` or
+A failed report commits together with one row in `git_vault.events`: `vault.snapshot.verification_failed.v1` or
 `vault.restore.failed.v1`. The event carries the report id, the snapshot, the manifest digest and the failure
-class. The [relay](backup-policy-lane.md) does not publish these events today.
+class. Vault does not publish these events.
 
 ## Schedule
 

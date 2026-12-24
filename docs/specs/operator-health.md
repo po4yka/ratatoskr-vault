@@ -15,7 +15,8 @@ of the [service runtime](service-runtime.md).
 - `git_sha` is `unknown` when the build did not supply it.
 - `/metrics` renders the registry of the process, and there is no second metrics server. It contains a
   build-info series, `vault_build_info`. The gauge `vault_readiness` is 1 when readiness answers 200, and 0
-  otherwise.
+  otherwise. The gauge `vault_outbox_undeliverable` is the number of messages that the relay gave up, read
+  every 5 seconds. Each one needs a person.
 
 ## Liveness
 
@@ -24,18 +25,24 @@ Liveness consults neither the database nor any other dependency. It answers 200 
 ## Readiness
 
 Readiness is 200 only when every reported check passes. The body lists the checks by name in alphabetical
-order, each with `pass` or `fail`. A failed check has one reason of a closed set.
+order, each with `pass` or `fail`. A failed check has one reason, a fixed class without a host or an error
+text.
 
 | Check | Fails when | Reason |
 | --- | --- | --- |
-| `bus` | The policy lane is not connected | `dependency_unavailable` |
-| `bus_publish` | Acknowledgements are not published, see [Backup policy lane](backup-policy-lane.md) | `publish_failing` |
+| `bus` | The first connection to the broker is not made yet | `starting`, `disconnected` |
 | `database` | The last background probe failed | `dependency_unavailable` |
 | `drain` | A shutdown signal arrived | `shutdown_requested` |
+| `outbox` | The relay does not run, or its oldest message is stuck | `starting`, `restarting`, `publish_failed` |
+| `ratatoskr_vault_backup_policy` | The consumer of the policy commands does not run, or one command takes more than 10 minutes | `starting`, `restarting`, `message_overdue` |
 | `startup` | A configured listener is not bound yet | `startup_incomplete` |
 
+- `outbox` and `ratatoskr_vault_backup_policy` appear after the first connection to the broker. A connection
+  that is lost later fails them, not `bus`.
+- A component that has stopped at a shutdown has the reason `stopped`.
 - A dependency that is not configured has no check.
 - The database is probed in the background every 5 seconds. A readiness request never opens a connection.
 - Two requests without a state change between them return the same bytes.
 
-Tests: `crates/http/tests/admin.rs`, `services/vault/tests/boot.rs`.
+Tests: `crates/http/tests/admin.rs`, `services/vault/tests/policy_bus_process.rs`,
+`services/vault/tests/boot.rs`.
