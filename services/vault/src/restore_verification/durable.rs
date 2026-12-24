@@ -126,7 +126,7 @@ pub async fn plan_due_from_database(
     plan_due_snapshots(now_unix_seconds, policy, candidates).map_err(|error| error.to_string())
 }
 
-fn stored_verification(report: &VerificationReport) -> StoredVerificationReport {
+pub(crate) fn stored_verification(report: &VerificationReport) -> StoredVerificationReport {
     StoredVerificationReport {
         verification_id: report.verification_id,
         snapshot_id: report.snapshot_id,
@@ -141,7 +141,7 @@ fn stored_verification(report: &VerificationReport) -> StoredVerificationReport 
     }
 }
 
-fn stored_drill(report: &RestoreDrillReport) -> StoredRestoreDrillReport {
+pub(crate) fn stored_drill(report: &RestoreDrillReport) -> StoredRestoreDrillReport {
     StoredRestoreDrillReport {
         drill_id: report.drill_id,
         snapshot_id: report.snapshot_id,
@@ -194,6 +194,8 @@ const fn failure_code(failure: VerificationFailure) -> &'static str {
         VerificationFailure::RefMismatch => "ref_mismatch",
         VerificationFailure::ReplicaUnavailable => "replica_unavailable",
         VerificationFailure::LfsInvalid => "lfs_invalid",
+        VerificationFailure::TimedOut => "timed_out",
+        VerificationFailure::DiskFull => "disk_full",
     }
 }
 

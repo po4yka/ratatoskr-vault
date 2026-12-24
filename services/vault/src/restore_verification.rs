@@ -1,7 +1,7 @@
 //! Scheduled verification admission and isolated restore-drill execution.
 
 mod artifact;
-mod durable;
+pub(crate) mod durable;
 mod replica;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -11,9 +11,12 @@ use ratatoskr_vault_core::snapshot::{
     BlobRef, ManifestVerificationKey, RefEvidence, SnapshotManifest, canonical_ref_digest,
 };
 use ratatoskr_vault_gitrunner::{
-    ConfinedPath, GitOperation, GitRunner, GitRunnerError, RunConfig, RunOutcome, Subcommand,
+    ConfinedPath, GitOperation, GitRunner, GitRunnerError, REF_LIST_CAP_BYTES, RemoteFailure,
+    RunConfig, RunOutcome, Subcommand,
 };
 use uuid::Uuid;
+
+use crate::run_dir::RunDir;
 
 pub use self::durable::{DurableVerification, VerificationExecution, plan_due_from_database};
 
@@ -43,6 +46,10 @@ pub enum VerificationFailure {
     ReplicaUnavailable,
     /// Required Git LFS bytes were absent, corrupt, or disagreed with the manifest.
     LfsInvalid,
+    /// Git did not finish inside the deadline, so nothing is known about the artifact.
+    TimedOut,
+    /// The scratch disk has no space left.
+    DiskFull,
 }
 /// Operator policy for choosing drill bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +265,14 @@ impl RestoreDrill {
         {
             return Err(InvalidRestoreDrillSettings);
         }
-        std::fs::create_dir_all(&settings.scratch_root).map_err(|_| InvalidRestoreDrillSettings)?;
+        // A host that lost its mirrors or its blobs must still be able to restore from a replica.
+        for root in [
+            settings.scratch_root.as_path(),
+            &settings.live_mirror_root,
+            store.root(),
+        ] {
+            std::fs::create_dir_all(root).map_err(|_| InvalidRestoreDrillSettings)?;
+        }
         let scratch = settings
             .scratch_root
             .canonicalize()
@@ -291,10 +305,10 @@ impl RestoreDrill {
             .scratch_root
             .join("runs")
             .join(drill_id.to_string());
+        let _cleanup = RunDir(run_root.clone());
         let result = self
             .execute(&run_root.join("repository"), verification, &self.store)
             .await;
-        let _ignored = std::fs::remove_dir_all(&run_root);
         build_drill_report(
             drill_id,
             verification,
@@ -485,7 +499,7 @@ impl RestoreDrill {
             working_directory: run_root.to_path_buf(),
             run_home: run_root.join("runner-home"),
             deadline: self.settings.deadline,
-            stdout_cap_bytes: 64 * 1024,
+            stdout_cap_bytes: REF_LIST_CAP_BYTES,
             stderr_cap_bytes: 64 * 1024,
             credential_helper: PathBuf::from("/usr/bin/false"),
         })
@@ -523,6 +537,14 @@ fn build_drill_report(
         Err((stages, failure, refs, lfs)) => (stages, refs, lfs, Some(failure)),
     };
     let observed_ref_set_sha256 = canonical_ref_digest(&observed_refs);
+    // A drill that fails before its LFS stage restored no LFS object, and its evidence says so.
+    let restored_lfs = verification.expected_lfs_object_count.map(|_| {
+        restored_lfs.unwrap_or_else(|| RestoredLfs {
+            object_count: 0,
+            total_bytes: 0,
+            aggregate_sha256: ratatoskr_vault_core::snapshot::canonical_lfs_digest(&[]),
+        })
+    });
     RestoreDrillReport {
         drill_id,
         snapshot_id: verification.snapshot_id,
@@ -586,18 +608,19 @@ async fn run_git_stage(
     });
     match result {
         Ok(outcome) if outcome.exit_code == 0 => Ok(outcome),
-        Err(GitRunnerError::PathOutsideConfinement { .. }) => Err((
-            stages.clone(),
-            VerificationFailure::IsolationFailed,
-            Vec::new(),
-            None,
-        )),
-        Ok(_) | Err(_) => Err((
-            stages.clone(),
-            VerificationFailure::BundleInvalid,
-            Vec::new(),
-            None,
-        )),
+        other => {
+            let failure = match other {
+                Err(GitRunnerError::PathOutsideConfinement { .. }) => {
+                    VerificationFailure::IsolationFailed
+                }
+                Err(GitRunnerError::Timeout { .. }) => VerificationFailure::TimedOut,
+                Ok(outcome) if outcome.remote_failure() == RemoteFailure::DiskFull => {
+                    VerificationFailure::DiskFull
+                }
+                _ => VerificationFailure::BundleInvalid,
+            };
+            Err((stages.clone(), failure, Vec::new(), None))
+        }
     }
 }
 

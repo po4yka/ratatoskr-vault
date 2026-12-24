@@ -1,7 +1,7 @@
 # Restore verification
 
 How Vault proves again and again that a stored [snapshot](snapshot-bundles.md) is intact and can restore the
-exact refs. The workflow exists as a library with tests, and the binary does not schedule it yet.
+exact refs. The [worker](worker.md) says when a target is checked and drilled.
 
 ## Verification of stored bytes
 
@@ -22,8 +22,8 @@ exact refs. The workflow exists as a library with tests, and the binary does not
   starts and the drill fails as `isolation_failed`.
 - Git has no network transport. The stages are `init`, `bundle_verify`, `fetch`, `fsck`, `show_ref` and
   `ref_compare`. The restored refs, names and object ids, must equal the signed manifest exactly.
-- Each Git command has a deadline. Planned: a time limit for the whole drill,
-  `RATATOSKR__VERIFICATION__PER_DRILL_TIMEOUT_SECONDS`. Today the setting is validated and not applied.
+- Each Git command has a deadline: `RATATOSKR__VERIFICATION__PER_DRILL_TIMEOUT_SECONDS`, or the time that Git gets for
+  the size of the snapshot when that is longer. There is no limit for the whole drill.
 
 ### LFS
 
@@ -43,7 +43,7 @@ exact refs. The workflow exists as a library with tests, and the binary does not
 - With "replica required" there is no fallback to local bytes. Without a suitable replica the choice fails.
 - A replica drill first downloads the manifest, the bundles and the LFS objects into the scratch directory
   and verifies each one. Git work begins after that.
-- Planned: the scheduled run uses this choice. Today it always drills from local bytes.
+- The [worker](worker.md) takes a replica that holds the whole snapshot, whatever its age, and local bytes otherwise.
 
 ## Reports
 
@@ -65,19 +65,11 @@ exact refs. The workflow exists as a library with tests, and the binary does not
 | `ref_mismatch` | The restored refs differ from the manifest |
 | `replica_unavailable` | The replica cannot supply the bytes |
 | `lfs_invalid` | An LFS object is missing or wrong |
+| `timed_out` | A Git command reached its deadline |
+| `disk_full` | The scratch file system has no space |
 
 A failed report commits together with one row in `git_vault.events`: `vault.snapshot.verification_failed.v1` or
 `vault.restore.failed.v1`. The event carries the report id, the snapshot, the manifest digest and the failure
 class. Vault does not publish these events.
-
-## Schedule
-
-- A snapshot is due when its last successful verification or drill is older than the configured frequency, or
-  when there is none. The oldest or missing evidence comes first.
-- One pass admits at most the smaller of the sample size and the concurrency limit, and only while the bundle
-  sizes fit the scratch-byte budget. It runs the admitted work one after another, and a failure does not stop
-  the rest.
-- The rest is reported as deferred, with the reason capacity or scratch budget. It stays due, and none of its
-  artifacts is opened.
 
 Tests: `services/vault/tests/restore_verification.rs`, `crates/persistence/tests/restore_verification.rs`.

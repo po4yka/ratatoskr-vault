@@ -4,21 +4,23 @@
 //! before starting a process, uses the typed runner for every command, publishes a clone only by
 //! rename after checks, and appends terminal evidence for every path.
 
+mod git;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use ratatoskr_vault_core::error::{FailureClass, VaultError};
 use ratatoskr_vault_core::mirror::{MirrorOperation, MirrorResult};
 use ratatoskr_vault_core::target_state::TargetStatus;
-use ratatoskr_vault_gitrunner::{
-    ConfinedPath, GitOperation, GitRunner, RunConfig, SourceUrl, Subcommand,
-};
+use ratatoskr_vault_gitrunner::{ConfinedPath, Credentials, GitOperation, SourceUrl};
 use ratatoskr_vault_persistence::{Database, LfsCollectionTerminal, QuotaReservationOutcome};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+pub(crate) use self::git::directory_size;
+use self::git::remove_interrupted_files;
 use crate::lfs_collection::{LfsCollection, LfsCollectionError, LfsCollector};
+use crate::run_dir::RunDir;
 
 /// Trusted settings for the single-host mirror executor.
 #[derive(Debug, Clone)]
@@ -26,6 +28,7 @@ pub struct MirrorLifecycleSettings {
     root: PathBuf,
     work_root: PathBuf,
     git_binary: PathBuf,
+    credential_helper: PathBuf,
     per_mirror_max_bytes: u64,
     global_max_bytes: u64,
     admission_started: Option<tokio::sync::mpsc::UnboundedSender<Uuid>>,
@@ -33,21 +36,35 @@ pub struct MirrorLifecycleSettings {
 }
 
 impl MirrorLifecycleSettings {
-    /// Test-only compact settings with finite budgets and the same four-worker cap as production.
+    /// The settings of one executor, with budgets of zero that [`Self::with_budgets`] replaces.
     #[must_use]
-    pub fn for_test(root: PathBuf, work_root: PathBuf, git_binary: PathBuf) -> Self {
+    pub fn new(root: PathBuf, work_root: PathBuf, git_binary: PathBuf) -> Self {
         Self {
             root,
             work_root,
             git_binary,
-            per_mirror_max_bytes: 1_000_000,
-            global_max_bytes: 4_000_000,
+            credential_helper: PathBuf::from("/usr/bin/false"),
+            per_mirror_max_bytes: 0,
+            global_max_bytes: 0,
             admission_started: None,
             admission_release: None,
         }
     }
 
-    /// Replaces test settings' finite byte budgets for an admission test.
+    /// Test-only compact settings with finite budgets and the same four-worker cap as production.
+    #[must_use]
+    pub fn for_test(root: PathBuf, work_root: PathBuf, git_binary: PathBuf) -> Self {
+        Self::new(root, work_root, git_binary).with_budgets(1_000_000, 4_000_000)
+    }
+
+    /// Names the shipped helper that hands a credential to Git.
+    #[must_use]
+    pub fn with_credential_helper(mut self, helper: PathBuf) -> Self {
+        self.credential_helper = helper;
+        self
+    }
+
+    /// Replaces the finite byte budgets.
     #[must_use]
     pub fn with_budgets(mut self, per_mirror_max_bytes: u64, global_max_bytes: u64) -> Self {
         self.per_mirror_max_bytes = per_mirror_max_bytes;
@@ -75,6 +92,8 @@ pub struct MirrorRequest {
     source: String,
     reservation_bytes: u64,
     lfs_enabled: bool,
+    credentials: Option<Credentials>,
+    needs_credential: bool,
 }
 
 impl MirrorRequest {
@@ -86,7 +105,20 @@ impl MirrorRequest {
             source,
             reservation_bytes,
             lfs_enabled: false,
+            credentials: None,
+            needs_credential: false,
         }
+    }
+
+    /// Adds the credential for a repository that the host does not show to everyone.
+    ///
+    /// Without `needed` Git first asks without it, and presents it only when the host asks for a
+    /// login. The database then remembers that for the target.
+    #[must_use]
+    pub fn with_credentials(mut self, credentials: Option<Credentials>, needed: bool) -> Self {
+        self.credentials = credentials;
+        self.needs_credential = needed;
+        self
     }
 
     /// Explicitly requires Git LFS collection inside this admitted lifecycle.
@@ -100,6 +132,7 @@ impl MirrorRequest {
 /// The returned terminal outcome, whose detailed evidence is durable in `PostgreSQL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleOutcome {
+    run_id: Uuid,
     mirror: MirrorResult,
     lfs_required: bool,
     lfs: Option<LfsCollection>,
@@ -107,6 +140,30 @@ pub struct LifecycleOutcome {
 }
 
 impl LifecycleOutcome {
+    fn without_lfs(run_id: Uuid, mirror: MirrorResult, lfs_required: bool) -> Self {
+        Self {
+            run_id,
+            mirror,
+            lfs_required,
+            lfs: None,
+            lfs_failure_class: None,
+        }
+    }
+
+    /// The stored run that this outcome belongs to.
+    #[must_use]
+    pub const fn run_id(&self) -> Uuid {
+        self.run_id
+    }
+
+    /// Why the run did not succeed, for the mirror or for the required LFS objects.
+    #[must_use]
+    pub fn failure_class(&self) -> Option<FailureClass> {
+        self.mirror
+            .failure_class()
+            .or_else(|| self.lfs_failure_class.and_then(FailureClass::from_code))
+    }
+
     /// Whether this run published or refreshed a verified mirror.
     #[must_use]
     pub const fn is_success(&self) -> bool {
@@ -231,12 +288,11 @@ impl MirrorLifecycle {
             let result = MirrorResult::QuotaRefused;
             self.finish(request.target_id, run_id, operation, result)
                 .await?;
-            return Ok(LifecycleOutcome {
-                mirror: result,
-                lfs_required: request.lfs_enabled,
-                lfs: None,
-                lfs_failure_class: None,
-            });
+            return Ok(LifecycleOutcome::without_lfs(
+                run_id,
+                result,
+                request.lfs_enabled,
+            ));
         }
 
         if let Some(started) = &self.settings.admission_started {
@@ -257,21 +313,20 @@ impl MirrorLifecycle {
             };
             self.finish(request.target_id, run_id, operation, result)
                 .await?;
-            return Ok(LifecycleOutcome {
-                mirror: result,
-                lfs_required: request.lfs_enabled,
-                lfs: None,
-                lfs_failure_class: None,
-            });
+            return Ok(LifecycleOutcome::without_lfs(
+                run_id,
+                result,
+                request.lfs_enabled,
+            ));
         }
 
         let result = match operation {
             MirrorOperation::InitialClone => {
-                self.clone_and_verify(request.target_id, run_id, &source, cancellation)
+                self.clone_and_verify(&request, run_id, &source, cancellation)
                     .await
             }
             MirrorOperation::Fetch => {
-                self.fetch_and_verify(&source, &published, cancellation)
+                self.fetch_and_verify(&request, &source, &published, cancellation)
                     .await
             }
         };
@@ -283,10 +338,15 @@ impl MirrorLifecycle {
             .await?;
         if request.lfs_enabled && lfs.is_none() && result.is_success() {
             self.database
-                .set_target_status(request.target_id, TargetStatus::Degraded)
+                .set_target_status(
+                    request.target_id,
+                    TargetStatus::Degraded,
+                    lfs_failure_class.and_then(FailureClass::from_code),
+                )
                 .await?;
         }
         Ok(LifecycleOutcome {
+            run_id,
             mirror: result,
             lfs_required: request.lfs_enabled,
             lfs,
@@ -374,12 +434,25 @@ impl MirrorLifecycle {
             MirrorOperation::InitialClone => TargetStatus::Cloning,
             MirrorOperation::Fetch => TargetStatus::Fetching,
         };
-        self.database.set_target_status(target_id, status).await
+        let database = &self.database;
+        let before = database.observed_status(target_id).await?;
+        let unseen = matches!(
+            before,
+            Some(TargetStatus::Requested | TargetStatus::Degraded | TargetStatus::Cloning)
+        );
+        if operation == MirrorOperation::InitialClone && !unseen {
+            // The mirror was there and its directory is not. That is a loss, not a first clone.
+            let reason = Some(FailureClass::MirrorCorruption);
+            database
+                .set_target_status(target_id, TargetStatus::Degraded, reason)
+                .await?;
+        }
+        database.set_target_status(target_id, status, None).await
     }
 
     async fn clone_and_verify(
         &self,
-        target_id: Uuid,
+        request: &MirrorRequest,
         run_id: Uuid,
         source: &SourceUrl,
         cancellation: &mut tokio::sync::watch::Receiver<bool>,
@@ -392,35 +465,30 @@ impl MirrorLifecycle {
                 failure: FailureClass::DependencyUnavailable,
             };
         }
+        let _cleanup = RunDir(run_root);
         let Ok(stage) = ConfinedPath::new(&self.settings.work_root, Path::new(&stage_relative))
         else {
             return MirrorResult::Failed {
                 failure: FailureClass::UnsafePath,
             };
         };
-        let clone = self.runner(self.settings.work_root.clone());
-        let clone_outcome = self
-            .run_git(
-                clone,
-                GitOperation::clone_mirror(source, &stage),
+        let limit = self.admitted_reservation(request);
+        let operation = GitOperation::clone_mirror(source, &stage);
+        if let Err(failure) = self
+            .transfer(
+                request,
+                &self.settings.work_root,
+                operation,
+                (stage.as_path(), limit),
                 cancellation,
             )
-            .await;
-        if matches!(clone_outcome, Err(GitCallFailure::Cancelled)) {
-            let _ignored = remove_owned_dir(&run_root);
-            return MirrorResult::Interrupted {
-                checkpoint: MirrorOperation::InitialClone.checkpoint(),
-            };
-        }
-        if !is_zero_exit(clone_outcome.map_err(|_| ())) {
-            let _ignored = remove_owned_dir(&run_root);
-            return MirrorResult::Failed {
-                failure: FailureClass::RemoteUnavailable,
-            };
+            .await
+        {
+            return failure.result(MirrorOperation::InitialClone);
         }
         let evidence = self.integrity_evidence(stage.as_path(), cancellation).await;
-        let result = match evidence {
-            Ok(object_count) => match self.publish_staging(target_id, stage.as_path()) {
+        match evidence {
+            Ok(object_count) => match self.publish_staging(request.target_id, stage.as_path()) {
                 Ok(bytes_on_disk) => MirrorResult::Succeeded {
                     object_count,
                     bytes_on_disk,
@@ -429,37 +497,41 @@ impl MirrorLifecycle {
                     failure: FailureClass::DependencyUnavailable,
                 },
             },
-            Err(IntegrityFailure::Broken) => MirrorResult::IntegrityFailed,
-            Err(IntegrityFailure::Cancelled) => MirrorResult::Interrupted {
-                checkpoint: MirrorOperation::InitialClone.checkpoint(),
-            },
-            Err(IntegrityFailure::Unavailable) => MirrorResult::Failed {
-                failure: FailureClass::DependencyUnavailable,
-            },
-        };
-        let _ignored = remove_owned_dir(&run_root);
-        result
+            Err(failure) => failure.result(MirrorOperation::InitialClone),
+        }
     }
 
     async fn fetch_and_verify(
         &self,
+        request: &MirrorRequest,
         source: &SourceUrl,
         published: &Path,
         cancellation: &mut tokio::sync::watch::Receiver<bool>,
     ) -> MirrorResult {
-        let fetch = self.runner(published.to_path_buf());
-        let fetch_outcome = self
-            .run_git(fetch, GitOperation::fetch_all(source), cancellation)
-            .await;
-        if matches!(fetch_outcome, Err(GitCallFailure::Cancelled)) {
-            return MirrorResult::Interrupted {
-                checkpoint: MirrorOperation::Fetch.checkpoint(),
+        // The lease of the worker makes this run the only writer, so a lock or a partial pack here
+        // belongs to a process that died.
+        if remove_interrupted_files(published).is_err() {
+            return MirrorResult::Failed {
+                failure: FailureClass::DependencyUnavailable,
             };
         }
-        if !is_zero_exit(fetch_outcome.map_err(|_| ())) {
-            return MirrorResult::Failed {
-                failure: FailureClass::RemoteUnavailable,
-            };
+        if let Err(failure) = self.follow_rename(published, source, cancellation).await {
+            return failure.result(MirrorOperation::Fetch);
+        }
+        let limit = self.admitted_reservation(request);
+        let operation = GitOperation::fetch_all(source);
+        if let Err(failure) = self
+            .transfer(
+                request,
+                published,
+                operation,
+                (published, limit),
+                cancellation,
+            )
+            .await
+        {
+            let _ignored = remove_interrupted_files(published);
+            return failure.result(MirrorOperation::Fetch);
         }
         match self.integrity_evidence(published, cancellation).await {
             Ok(object_count) => match directory_size(published) {
@@ -471,77 +543,7 @@ impl MirrorLifecycle {
                     failure: FailureClass::DependencyUnavailable,
                 },
             },
-            Err(IntegrityFailure::Broken) => MirrorResult::IntegrityFailed,
-            Err(IntegrityFailure::Cancelled) => MirrorResult::Interrupted {
-                checkpoint: MirrorOperation::Fetch.checkpoint(),
-            },
-            Err(IntegrityFailure::Unavailable) => MirrorResult::Failed {
-                failure: FailureClass::DependencyUnavailable,
-            },
-        }
-    }
-
-    async fn integrity_evidence(
-        &self,
-        directory: &Path,
-        cancellation: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Result<u64, IntegrityFailure> {
-        let runner = self.runner(directory.to_path_buf());
-        let fsck = self
-            .run_git(runner, GitOperation::fsck_full(), cancellation)
-            .await;
-        if matches!(fsck, Err(GitCallFailure::Cancelled)) {
-            return Err(IntegrityFailure::Cancelled);
-        }
-        if !is_zero_exit(fsck.map_err(|_| ())) {
-            return Err(IntegrityFailure::Broken);
-        }
-        let refs = self
-            .run_git(
-                self.runner(directory.to_path_buf()),
-                GitOperation::show_ref(),
-                cancellation,
-            )
-            .await
-            .map_err(IntegrityFailure::from)?;
-        let objects = self
-            .run_git(
-                self.runner(directory.to_path_buf()),
-                GitOperation::rev_list_all_objects(),
-                cancellation,
-            )
-            .await
-            .map_err(IntegrityFailure::from)?;
-        if refs.exit_code != 0 || objects.exit_code != 0 {
-            return Err(IntegrityFailure::Broken);
-        }
-        let refs = std::str::from_utf8(&refs.stdout).map_err(|_| IntegrityFailure::Broken)?;
-        let count = std::str::from_utf8(&objects.stdout)
-            .map_err(|_| IntegrityFailure::Broken)?
-            .lines()
-            .filter(|line| !line.is_empty())
-            .count();
-        if refs.lines().next().is_none() || count == 0 {
-            return Err(IntegrityFailure::Broken);
-        }
-        u64::try_from(count).map_err(|_| IntegrityFailure::Broken)
-    }
-
-    async fn run_git(
-        &self,
-        runner: GitRunner,
-        operation: GitOperation,
-        cancellation: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Result<ratatoskr_vault_gitrunner::RunOutcome, GitCallFailure> {
-        if *cancellation.borrow_and_update() {
-            return Err(GitCallFailure::Cancelled);
-        }
-        tokio::select! {
-            result = runner.run(&operation) => result.map_err(|_| GitCallFailure::Runner),
-            changed = cancellation.changed() => match changed {
-                Ok(()) if *cancellation.borrow_and_update() => Err(GitCallFailure::Cancelled),
-                Ok(()) | Err(_) => runner.run(&operation).await.map_err(|_| GitCallFailure::Runner),
-            },
+            Err(failure) => failure.result(MirrorOperation::Fetch),
         }
     }
 
@@ -576,40 +578,21 @@ impl MirrorLifecycle {
                     .record_verified_mirror(target_id, bytes_on_disk)
                     .await?;
                 self.database
-                    .set_target_status(target_id, TargetStatus::Ready)
+                    .set_target_status(target_id, TargetStatus::Ready, None)
                     .await
             }
             MirrorResult::IntegrityFailed => {
                 self.database.mark_mirror_degraded(target_id).await?;
-                self.database
-                    .set_target_status(target_id, TargetStatus::Degraded)
-                    .await
+                self.degrade(target_id, result).await
             }
-            _ => {
-                self.database
-                    .set_target_status(target_id, TargetStatus::Degraded)
-                    .await
-            }
+            _ => self.degrade(target_id, result).await,
         }
     }
 
-    fn runner(&self, working_directory: PathBuf) -> GitRunner {
-        GitRunner::new(RunConfig {
-            git_binary: self.settings.git_binary.clone(),
-            allowed: vec![
-                Subcommand::CloneMirror,
-                Subcommand::Fetch,
-                Subcommand::Fsck,
-                Subcommand::ShowRef,
-                Subcommand::RevList,
-            ],
-            working_directory,
-            run_home: self.settings.work_root.join("runner-home"),
-            deadline: Duration::from_mins(1),
-            stdout_cap_bytes: 64 * 1024,
-            stderr_cap_bytes: 64 * 1024,
-            credential_helper: PathBuf::from("/usr/bin/false"),
-        })
+    async fn degrade(&self, target_id: Uuid, result: MirrorResult) -> Result<(), VaultError> {
+        self.database
+            .set_target_status(target_id, TargetStatus::Degraded, result.failure_class())
+            .await
     }
 }
 
@@ -624,8 +607,9 @@ fn lfs_failure_class(error: &LfsCollectionError) -> &'static str {
             ratatoskr_vault_gitrunner::LfsRunnerError::SpawnFailed { .. }
             | ratatoskr_vault_gitrunner::LfsRunnerError::InvalidConfiguration { .. },
         )
-        | LfsCollectionError::Storage
-        | LfsCollectionError::ToolUnavailable => FailureClass::DependencyUnavailable.code(),
+        | LfsCollectionError::Storage => FailureClass::DependencyUnavailable.code(),
+        // Nothing changes until a person configures the collector.
+        LfsCollectionError::ToolUnavailable => FailureClass::CollectorUnsupported.code(),
         LfsCollectionError::Runner(ratatoskr_vault_gitrunner::LfsRunnerError::Timeout {
             ..
         }) => FailureClass::RemoteUnavailable.code(),
@@ -638,60 +622,11 @@ fn lfs_failure_class(error: &LfsCollectionError) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum IntegrityFailure {
-    Broken,
-    Cancelled,
-    Unavailable,
-}
-
-impl From<GitCallFailure> for IntegrityFailure {
-    fn from(value: GitCallFailure) -> Self {
-        match value {
-            GitCallFailure::Cancelled => Self::Cancelled,
-            GitCallFailure::Runner => Self::Unavailable,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum GitCallFailure {
-    Cancelled,
-    Runner,
-}
-
-fn is_zero_exit(result: Result<ratatoskr_vault_gitrunner::RunOutcome, ()>) -> bool {
-    result.is_ok_and(|outcome| outcome.exit_code == 0)
-}
-
 fn mirror_relative_path(target_id: Uuid) -> String {
     let hex = target_id.as_simple().to_string();
     let mut shard = String::with_capacity(2);
     shard.extend(hex.chars().take(2));
     format!("mirrors/{shard}/{}.git", target_id.as_hyphenated())
-}
-
-fn directory_size(directory: &Path) -> Result<u64, std::io::Error> {
-    let mut total = 0_u64;
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            total = total.saturating_add(directory_size(&entry.path())?);
-        } else if metadata.is_file() {
-            total = total.saturating_add(metadata.len());
-        } else {
-            return Err(std::io::Error::other("mirror contains a non-regular entry"));
-        }
-    }
-    Ok(total)
-}
-
-fn remove_owned_dir(path: &Path) -> Result<(), std::io::Error> {
-    if path.exists() {
-        std::fs::remove_dir_all(path)?;
-    }
-    Ok(())
 }
 
 #[expect(

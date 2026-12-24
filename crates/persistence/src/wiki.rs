@@ -1,9 +1,12 @@
 //! Append-only wiki discovery evidence and idempotent sibling enrollment.
 
 use ratatoskr_vault_core::error::VaultError;
+use ratatoskr_vault_core::target_state::TargetStatus;
 use uuid::Uuid;
 
 use crate::Database;
+use crate::moves::move_target;
+use crate::work::ensure_work;
 
 /// Closed terminal wiki discovery result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +70,14 @@ impl Database {
 
         let child_target_id = if discovery == WikiDiscovery::Present {
             let candidate = Uuid::now_v7();
-            let child: Uuid = sqlx::query_scalar(
+            let (child, created): (Uuid, bool) = sqlx::query_as(
                 "insert into git_vault.targets
                      (target_id, provider, external_repository_id, target_kind, parent_target_id,
                       status, created_at, updated_at)
                  values ($1, $2, $3, 'wiki', $4, 'requested', now(), now())
                  on conflict (parent_target_id) where target_kind = 'wiki'
                  do update set parent_target_id = excluded.parent_target_id
-                 returning target_id",
+                 returning target_id, target_id = $1",
             )
             .bind(candidate)
             .bind(provider)
@@ -87,10 +90,12 @@ impl Database {
             sqlx::query(
                 "insert into git_vault.desired_state_revisions
                      (revision_id, target_id, policy_revision, preservation_level, pinned,
-                      include_wiki, include_releases, include_issues, offsite_required,
-                      correlation_id, received_at)
+                      include_wiki, include_releases, include_issues, correlation_id,
+                      repository_owner, repository_name, mirror_cadence, received_at)
                  select $2, $1, policy_revision, 'git_mirror', pinned,
-                        false, false, false, offsite_required, correlation_id, now()
+                        false, false, false, correlation_id,
+                        repository_owner, repository_name, mirror_cadence,
+                        now()
                  from git_vault.desired_state_revisions
                  where target_id = $3
                  order by policy_revision desc limit 1
@@ -102,6 +107,10 @@ impl Database {
             .execute(&mut *tx)
             .await
             .map_err(storage_failure)?;
+            if created {
+                move_target(&mut tx, child, None, TargetStatus::Requested, None).await?;
+            }
+            ensure_work(&mut tx, child, false).await?;
             Some(child)
         } else {
             None

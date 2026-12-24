@@ -112,9 +112,9 @@ async fn seed_parent(fixture: &TestDatabase) -> Uuid {
     sqlx::query(
         "insert into git_vault.desired_state_revisions
              (revision_id, target_id, policy_revision, preservation_level, pinned,
-              include_wiki, include_releases, include_issues, offsite_required,
+              include_wiki, include_releases, include_issues,
               correlation_id, received_at)
-         values ($1, $2, 1, 'complete_archive', true, true, false, false, true, $3, now())",
+         values ($1, $2, 1, 'complete_archive', true, true, false, false, $3, now())",
     )
     .bind(Uuid::now_v7())
     .bind(parent)

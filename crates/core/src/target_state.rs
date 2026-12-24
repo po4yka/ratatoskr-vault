@@ -86,13 +86,16 @@ pub struct Transition {
 
 impl Transition {
     /// Every legal move of the design matrix, as `(from, to)` pairs.
-    const TRANSITIONS: [(TargetStatus, TargetStatus); 31] = [
+    const TRANSITIONS: [(TargetStatus, TargetStatus); 39] = [
         (TargetStatus::Requested, TargetStatus::Cloning),
+        (TargetStatus::Requested, TargetStatus::Fetching),
+        (TargetStatus::Requested, TargetStatus::Degraded),
         (TargetStatus::Requested, TargetStatus::Excluded),
         (TargetStatus::Cloning, TargetStatus::Ready),
         (TargetStatus::Cloning, TargetStatus::Degraded),
         (TargetStatus::Cloning, TargetStatus::Excluded),
         (TargetStatus::Ready, TargetStatus::Fetching),
+        (TargetStatus::Ready, TargetStatus::Snapshotting),
         (TargetStatus::Ready, TargetStatus::Degraded),
         (TargetStatus::Ready, TargetStatus::Paused),
         (TargetStatus::Ready, TargetStatus::Excluded),
@@ -103,13 +106,18 @@ impl Transition {
         (TargetStatus::Fetching, TargetStatus::Excluded),
         (TargetStatus::Snapshotting, TargetStatus::Verifying),
         (TargetStatus::Snapshotting, TargetStatus::Degraded),
+        (TargetStatus::Snapshotting, TargetStatus::Excluded),
         (TargetStatus::Verifying, TargetStatus::Healthy),
+        (TargetStatus::Verifying, TargetStatus::Fetching),
+        (TargetStatus::Verifying, TargetStatus::Excluded),
         (TargetStatus::Verifying, TargetStatus::Degraded),
         (TargetStatus::Healthy, TargetStatus::Fetching),
+        (TargetStatus::Healthy, TargetStatus::Verifying),
         (TargetStatus::Healthy, TargetStatus::Degraded),
         (TargetStatus::Healthy, TargetStatus::Paused),
         (TargetStatus::Healthy, TargetStatus::Excluded),
         (TargetStatus::Degraded, TargetStatus::Fetching),
+        (TargetStatus::Degraded, TargetStatus::Verifying),
         (TargetStatus::Degraded, TargetStatus::Cloning),
         (TargetStatus::Degraded, TargetStatus::Paused),
         (TargetStatus::Degraded, TargetStatus::Excluded),
@@ -192,8 +200,16 @@ mod tests {
             (TargetStatus::Excluded, TargetStatus::Requested),
             (TargetStatus::Excluded, TargetStatus::Deleting),
             (TargetStatus::Deleting, TargetStatus::Deleted),
+            (TargetStatus::Requested, TargetStatus::Degraded),
+            (TargetStatus::Ready, TargetStatus::Snapshotting),
+            (TargetStatus::Snapshotting, TargetStatus::Excluded),
+            (TargetStatus::Verifying, TargetStatus::Fetching),
+            (TargetStatus::Verifying, TargetStatus::Excluded),
+            (TargetStatus::Healthy, TargetStatus::Verifying),
+            (TargetStatus::Degraded, TargetStatus::Verifying),
+            (TargetStatus::Requested, TargetStatus::Fetching),
         ];
-        assert_eq!(legal_pairs.len(), 31);
+        assert_eq!(legal_pairs.len(), 39);
 
         let all_ordered_pairs: Vec<_> = TargetStatus::ALL
             .iter()

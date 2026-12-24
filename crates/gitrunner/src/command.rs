@@ -27,12 +27,14 @@ pub enum Subcommand {
     Bundle,
     /// `git ls-remote` — bounded ref-only sibling discovery.
     LsRemote,
+    /// `git remote` — change the source that a mirror names.
+    Remote,
 }
 
 impl Subcommand {
     /// Every subcommand, so the allowlist can never grow silently. The array length is the
     /// documented count; adding a variant without extending it does not compile.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Init,
         Self::Version,
         Self::Fsck,
@@ -42,6 +44,7 @@ impl Subcommand {
         Self::ShowRef,
         Self::Bundle,
         Self::LsRemote,
+        Self::Remote,
     ];
 
     /// The literal argument word handed to the Git binary.
@@ -57,6 +60,7 @@ impl Subcommand {
             Self::ShowRef => "show-ref",
             Self::Bundle => "bundle",
             Self::LsRemote => "ls-remote",
+            Self::Remote => "remote",
         }
     }
 }
@@ -96,7 +100,9 @@ impl GitOperation {
         self
     }
 
-    pub(crate) const fn source(&self) -> Option<&crate::SourceUrl> {
+    /// The remote that the operation contacts, or nothing for a local one.
+    #[must_use]
+    pub const fn source(&self) -> Option<&crate::SourceUrl> {
         self.source.as_ref()
     }
 
@@ -126,12 +132,13 @@ impl GitOperation {
         }
     }
 
-    /// `git fetch <source> +refs/*:refs/*` — update a mirror with every ref from `source`.
+    /// `git fetch -- <source> +refs/*:refs/*` — update a mirror with every ref from `source`.
     #[must_use]
     pub fn fetch_all(source: &crate::url::SourceUrl) -> Self {
         Self {
             subcommand: Subcommand::Fetch,
             arguments: vec![
+                std::ffi::OsString::from("--"),
                 std::ffi::OsString::from(source.as_str()),
                 std::ffi::OsString::from("+refs/*:refs/*"),
             ],
@@ -182,7 +189,7 @@ impl GitOperation {
         }
     }
 
-    /// `git clone --mirror <source> <destination>` — the initial mirror operation.
+    /// `git clone --mirror -- <source> <destination>` — the initial mirror operation.
     ///
     /// Both inputs arrive pre-validated: `source` through [`crate::SourceUrl`], `destination`
     /// through [`crate::ConfinedPath`].
@@ -195,6 +202,7 @@ impl GitOperation {
             subcommand: Subcommand::CloneMirror,
             arguments: vec![
                 std::ffi::OsString::from("--mirror"),
+                std::ffi::OsString::from("--"),
                 std::ffi::OsString::from(source.as_str()),
                 destination.as_path().as_os_str().to_os_string(),
             ],
@@ -268,13 +276,34 @@ impl GitOperation {
         }
     }
 
-    /// `git ls-remote <source>` — read remote refs without creating a repository or checkout.
+    /// `git ls-remote -- <source>` — read remote refs without creating a repository or checkout.
     #[must_use]
     pub fn ls_remote(source: &crate::SourceUrl) -> Self {
         Self {
             subcommand: Subcommand::LsRemote,
-            arguments: vec![std::ffi::OsString::from(source.as_str())],
+            arguments: vec![
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from(source.as_str()),
+            ],
             source: Some(source.clone()),
+            credentials: None,
+        }
+    }
+
+    /// `git remote set-url -- origin <source>` — follow a renamed repository.
+    ///
+    /// It contacts nobody. A fetch names its source itself; Git LFS reads this one.
+    #[must_use]
+    pub fn set_origin(source: &crate::SourceUrl) -> Self {
+        Self {
+            subcommand: Subcommand::Remote,
+            arguments: vec![
+                std::ffi::OsString::from("set-url"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("origin"),
+                std::ffi::OsString::from(source.as_str()),
+            ],
+            source: None,
             credentials: None,
         }
     }

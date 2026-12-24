@@ -8,7 +8,9 @@
 )]
 
 use ratatoskr_vault::reconcile::{DeliverySource, run_cycle};
-use ratatoskr_vault_core::delivery::{DesiredStateDelivery, IncomingDelivery};
+use ratatoskr_vault_core::delivery::{
+    Cadence, DesiredStateDelivery, IncomingDelivery, RepositoryFacts,
+};
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use uuid::Uuid;
 
@@ -33,9 +35,14 @@ fn first_policy() -> DesiredStateDelivery {
         include_wiki: Some(false),
         include_releases: Some(true),
         include_issues: Some(true),
-        offsite_required: Some(true),
         correlation_id: CORR.to_owned(),
         policy_revision: Some(1),
+        repository: RepositoryFacts {
+            source: None,
+            cadence: Cadence::Daily,
+            size_hint_bytes: None,
+            user_ids: Vec::new(),
+        },
     }
 }
 
@@ -105,6 +112,13 @@ async fn event_total(fixture: &TestDatabase) -> i64 {
         .expect("the event count must run")
 }
 
+async fn work_rows(fixture: &TestDatabase) -> i64 {
+    sqlx::query_scalar("select count(*) from git_vault.target_work")
+        .fetch_one(fixture.pool())
+        .await
+        .expect("the work count must run")
+}
+
 /// The stored status of the named repository's target.
 async fn stored_status(fixture: &TestDatabase, external_id: &str) -> String {
     sqlx::query_scalar(
@@ -129,7 +143,7 @@ fn replay_message() -> IncomingDelivery {
 
 /// Running the cycle twice over the same state changes nothing the second time: a replayed
 /// `(source, message_id)` pair is absorbed silently, no new event owes the bus, the status
-/// stays put, and the plan report shows zero executable work.
+/// stays put, and the stored work is the same.
 #[tokio::test]
 async fn run_cycle_twice_is_fully_idempotent() {
     let fixture = TestDatabase::create()
@@ -152,11 +166,13 @@ async fn run_cycle_twice_is_fully_idempotent() {
     let mut replay = FakeSource {
         pending: vec![message],
     };
-    let report = run_cycle(&fixture.database, &mut replay)
+    let planned = work_rows(&fixture).await;
+    assert_eq!(planned, 4, "one row for each task");
+    run_cycle(&fixture.database, &mut replay)
         .await
         .expect("a redelivered message must be absorbed silently");
 
-    assert_eq!(report.executable, 0);
+    assert_eq!(work_rows(&fixture).await, planned);
     assert_eq!(event_total(&fixture).await, events_before);
     assert_eq!(stored_status(&fixture, "cycle-twice").await, status_before);
 

@@ -39,6 +39,13 @@ pub struct VaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<MirrorLifecycleConfig>,
 
+    /// The Git executables and the optional token for private repositories.
+    pub git: GitConfig,
+
+    /// The store of the snapshots and its byte budgets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshots: Option<SnapshotsConfig>,
+
     /// Explicit Git LFS executable and finite per-run collection limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lfs: Option<LfsConfig>,
@@ -88,6 +95,12 @@ impl VaultConfig {
                 grace_seconds: default_grace_seconds(),
             },
             mirror: None,
+            git: GitConfig {
+                binary: PathBuf::from("/usr/bin/git"),
+                credential_helper: PathBuf::from("/usr/local/bin/git-credential-helper"),
+                github_token: None,
+            },
+            snapshots: None,
             lfs: None,
             verification: None,
             replicas: None,
@@ -248,6 +261,33 @@ pub struct MirrorLifecycleConfig {
     /// `RATATOSKR__MIRROR__MAX_CONCURRENT_OPERATIONS`: exactly four on the four-core host.
     #[serde(default = "default_max_concurrent_mirror_operations")]
     pub max_concurrent_operations: u8,
+}
+
+/// The Git executables and the token that reads private repositories.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitConfig {
+    /// `RATATOSKR__GIT__BINARY`. Default `/usr/bin/git`.
+    pub binary: PathBuf,
+    /// `RATATOSKR__GIT__CREDENTIAL_HELPER`: the helper that this repository ships. Default
+    /// `/usr/local/bin/git-credential-helper`. Vault uses it only together with the token.
+    pub credential_helper: PathBuf,
+    /// SECRET: `RATATOSKR__GIT__GITHUB_TOKEN`, a fine-grained token with `Contents: read` only.
+    /// Without it a private repository is degraded and never tried.
+    #[serde(default, skip_serializing)]
+    pub github_token: Option<SecretString>,
+}
+
+/// Where snapshots are kept and how much space they may take.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotsConfig {
+    /// `RATATOSKR__SNAPSHOTS__ROOT`: the absolute root of the immutable blobs.
+    pub root: PathBuf,
+    /// `RATATOSKR__SNAPSHOTS__MAX_BUNDLE_BYTES`: the largest file of one snapshot.
+    pub max_bundle_bytes: u64,
+    /// `RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES`: the space of all snapshots together.
+    pub global_max_bytes: u64,
 }
 
 /// Git LFS process identity and finite staging limits.

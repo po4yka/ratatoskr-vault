@@ -10,7 +10,7 @@ The order is fixed:
 1. Load and validate the configuration.
 2. Install telemetry.
 3. Build the routes. With a database, connect to it and apply the schema. With a bus, start the
-   [backup policy lane](backup-policy-lane.md) in the background.
+   [backup policy lane](backup-policy-lane.md) in the background, and with the storage settings the [worker](worker.md).
 4. Probe the database once and bind the admin listener.
 5. Mark the startup as complete.
 
@@ -19,8 +19,8 @@ The order is fixed:
 - An unreachable database stops the start, and the process never reports readiness.
 - A bus that is down does not stop the start. The process serves its endpoints, is not ready, and tries the
   connection again after 1, 2, 4 seconds and so on, up to 30 seconds.
-- The binary runs the admin endpoints and the policy lane. The mirror, collector, snapshot, replication,
-  verification and retention workflows are library code, and nothing schedules them yet.
+- The binary runs the admin endpoints, the policy lane and the [worker](worker.md). The retention workflow is library
+  code, and nothing schedules it yet.
 
 ## Exit codes
 
@@ -38,6 +38,8 @@ stderr with every secret redacted, or the failure report. It binds nothing.
 The connection to the bus, the outbox relay and the consumer come from the crate `ratatoskr-service-runtime`
 of `ratatoskr-contracts`. Its spec describes their rules.
 
+The worker is a task of the same kind and runs beside the lane.
+
 - Each part is a component of the [readiness](operator-health.md) answer.
 - A part that fails, returns or panics is logged and starts again after 1 to 30 seconds. Until then its
   component is down. The process does not exit, and the other parts go on.
@@ -48,7 +50,7 @@ of `ratatoskr-contracts`. Its spec describes their rules.
 On SIGTERM or SIGINT:
 
 1. Readiness fails at once. Liveness still answers 200. The background work takes nothing new and finishes
-   its current message.
+   its current message. A running job of the worker is cancelled and returned.
 2. The listeners stay open and still accept requests for `RATATOSKR__SHUTDOWN__DRAIN_SECONDS`.
 3. The listeners close, and requests in flight get up to `RATATOSKR__SHUTDOWN__GRACE_SECONDS`. After that the
    process logs a warning and goes on.
@@ -64,7 +66,7 @@ A second signal skips the waits.
 which `deploy/sysusers.d/ratatoskr-vault.conf` declares.
 
 - It reads `/etc/ratatoskr/vault.conf` and runs `check-config` before each start.
-- It may write only the three data roots that `.env.example` names, and its log.
+- It may write only the four data roots that `.env.example` names, and its log.
 - It gives the process 130 seconds to stop, more than any valid configuration needs.
 - The memory, CPU and task limits include the Git processes. They are starting values, not measurements.
 

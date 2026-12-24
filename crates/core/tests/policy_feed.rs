@@ -14,7 +14,7 @@ use ratatoskr_backup_contracts::{
 };
 use ratatoskr_event_envelope::{CommandEnvelope, EventEnvelope};
 use ratatoskr_identifiers::WireTimestamp;
-use ratatoskr_vault_core::delivery::IncomingDelivery;
+use ratatoskr_vault_core::delivery::{Cadence, IncomingDelivery};
 use ratatoskr_vault_core::policy_feed::{
     POLICY_SOURCE, PolicyDecision, PolicyFeedError, acknowledgement_envelope, deliveries_for_policy,
 };
@@ -24,6 +24,7 @@ use uuid::Uuid;
 const REPO_A: &str = "repository:018f0000-0000-7000-8000-000000000501";
 const REPO_B: &str = "repository:018f0000-0000-7000-8000-000000000502";
 const REPO_C: &str = "repository:018f0000-0000-7000-8000-000000000503";
+const USER: &str = "018f0000-0000-7000-8000-0000000000d1";
 const COMMAND_ID: &str = "018f0000-0000-7000-8000-0000000000c1";
 
 fn command_id() -> Uuid {
@@ -240,4 +241,47 @@ fn acknowledgements_are_complete_envelopes_for_both_outcomes() {
         EventEnvelope::from_json(canonical.as_bytes()).expect("the canonical form parses"),
         rejected
     );
+}
+
+/// What an entry says about its repository reaches the delivery, and what it leaves out stays
+/// unknown.
+#[test]
+fn an_entry_carries_its_source_its_users_its_cadence_and_its_size() {
+    let document: DesiredBackupPolicy = serde_json::from_value(json!({
+        "policy_version": 1,
+        "producing_service": "ratatoskr-github",
+        "produced_at": "2026-08-20T09:00:00Z",
+        "repositories": [{
+            "repository_ref": REPO_A,
+            "mirror_cadence": "weekly",
+            "priority_hint": "standard",
+            "size_hint_bytes": 4096,
+            "source": { "owner": "example-owner", "name": "-odd.name" },
+            "user_ids": [USER],
+        }, {
+            "repository_ref": REPO_B,
+            "mirror_cadence": "daily",
+            "priority_hint": "bulk",
+        }],
+    }))
+    .expect("a valid policy document");
+
+    let deliveries = deliveries_for_policy(command_id(), &document, 0, &[]).expect("monotonic");
+
+    let facts = &delivery_for(&deliveries, REPO_A).delivery.repository;
+    assert_eq!(facts.cadence, Cadence::Weekly);
+    assert_eq!(facts.size_hint_bytes, Some(4096));
+    let source = facts
+        .source
+        .as_ref()
+        .expect("the entry names its repository");
+    assert_eq!(
+        source.url("https://github.com"),
+        "https://github.com/example-owner/-odd.name.git"
+    );
+    assert_eq!(facts.user_ids, [Uuid::parse_str(USER).expect("a user id")]);
+
+    let silent = &delivery_for(&deliveries, REPO_B).delivery.repository;
+    assert_eq!(silent.source, None);
+    assert_eq!(silent.user_ids, Vec::<Uuid>::new());
 }

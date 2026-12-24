@@ -13,16 +13,21 @@
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+mod health;
 mod lfs_collection;
 mod messaging;
 mod mirror_lifecycle;
+mod moves;
 mod policy_lane;
 mod replication;
 mod restore_verification;
 mod retention;
 mod retention_execution;
+mod revisions;
 mod snapshot;
+mod snapshot_work;
 mod wiki;
+mod work;
 
 use std::time::Duration;
 
@@ -55,8 +60,11 @@ pub use crate::retention_execution::{
     DeletionExecutionArtifact, DeletionExecutionPlan, DeletionExecutionReplica,
     DeletionStageFailureClass,
 };
+pub use crate::revisions::GoverningPolicy;
 pub use crate::snapshot::{SnapshotParent, SnapshotSource};
+pub use crate::snapshot_work::{DrillCandidate, LatestSnapshot, StoredCheck};
 pub use crate::wiki::{WikiDiscovery, WikiDiscoveryRecord};
+pub use crate::work::{ClaimedWork, WorkEnd, WorkTask};
 
 /// The schema, embedded at compile time.
 ///
@@ -168,29 +176,6 @@ impl Database {
             .map_err(PersistenceError::Query)
     }
 
-    /// Sets one target's status through whatever the database enforces.
-    ///
-    /// Deliberately no transition logic of its own: the guard is database-side (`schema.sql`),
-    /// so this op and a manual UPDATE meet exactly the same rule.
-    ///
-    /// # Errors
-    ///
-    /// [`VaultError::IllegalTransition`] naming both statuses when the guard refuses the move;
-    /// [`VaultError::StorageFailed`] when anything else fails, with the underlying error logged.
-    pub async fn set_target_status(
-        &self,
-        target_id: Uuid,
-        status: TargetStatus,
-    ) -> Result<(), VaultError> {
-        sqlx::query("update git_vault.targets set status = $2 where target_id = $1")
-            .bind(target_id)
-            .bind(status.as_str())
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-            .map_err(|err| classify_status_update_failure(&err))
-    }
-
     /// Applies one governed transition to a target in one transaction.
     ///
     /// The governing revision lands as append-only evidence, the target row is taken with
@@ -218,38 +203,17 @@ impl Database {
             .await
             .map_err(|err| classify_status_update_failure(&err))?;
 
-        sqlx::query(
-            "insert into git_vault.desired_state_revisions
-                 (revision_id, target_id, policy_revision, preservation_level, pinned,
-                  include_wiki, include_releases, include_issues, offsite_required,
-                  correlation_id, received_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
-             on conflict do nothing",
-        )
-        .bind(Uuid::now_v7())
-        .bind(target_id)
-        .bind(policy_revision)
-        .bind(&governing.preservation_level)
-        .bind(governing.pinned.unwrap_or(false))
-        .bind(governing.include_wiki.unwrap_or(false))
-        .bind(governing.include_releases.unwrap_or(false))
-        .bind(governing.include_issues.unwrap_or(false))
-        .bind(governing.offsite_required.unwrap_or(false))
-        .bind(&governing.correlation_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| classify_status_update_failure(&err))?;
+        revisions::insert_revision(&mut tx, target_id, policy_revision, governing, None).await?;
 
-        let current: Option<(String, bool)> = sqlx::query_as(
-            "select status, pinned from git_vault.targets where target_id = $1 for update",
-        )
-        .bind(target_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|err| classify_status_update_failure(&err))?;
-        let Some((from_status, target_pinned)) = current else {
+        let Some(from) = moves::locked_status(&mut tx, target_id).await? else {
             return Err(VaultError::InvalidDelivery { field: "target_id" });
         };
+        let target_pinned: bool =
+            sqlx::query_scalar("select pinned from git_vault.targets where target_id = $1")
+                .bind(target_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|err| classify_status_update_failure(&err))?;
 
         retention::apply_target_retention_transition(
             &mut tx,
@@ -262,35 +226,7 @@ impl Database {
         )
         .await?;
 
-        sqlx::query(
-            "update git_vault.targets set status = $2, updated_at = now() where target_id = $1",
-        )
-        .bind(target_id)
-        .bind(to_status.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| classify_status_update_failure(&err))?;
-
-        if from_status != to_status.as_str() {
-            sqlx::query(
-                "insert into git_vault.events
-                     (event_id, event_type, aggregate_type, aggregate_id, payload, recorded_at)
-                 values ($1, 'vault.target.state_changed.v1', 'target', $2,
-                         jsonb_build_object('target_id', $2, 'from_status', $3,
-                                            'to_status', $4, 'policy_revision', $5,
-                                            'correlation_id', $6),
-                         now())",
-            )
-            .bind(Uuid::now_v7())
-            .bind(target_id.to_string())
-            .bind(&from_status)
-            .bind(to_status.as_str())
-            .bind(policy_revision)
-            .bind(&governing.correlation_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|err| classify_status_update_failure(&err))?;
-        }
+        moves::move_target(&mut tx, target_id, Some(from), to_status, None).await?;
 
         tx.commit()
             .await
@@ -349,28 +285,7 @@ impl Database {
         .map_err(|err| classify_status_update_failure(&err))?;
 
         let target_id = match created {
-            Some(id) => {
-                // First sight is enrollment (design D6): the insert of the target row IS the
-                // status write, so its event joins the same transaction as null -> requested.
-                sqlx::query(
-                    "insert into git_vault.events
-                         (event_id, event_type, aggregate_type, aggregate_id, payload, recorded_at)
-                     values ($1, 'vault.target.state_changed.v1', 'target', $2,
-                             jsonb_build_object('target_id', $2, 'from_status', null,
-                                                'to_status', 'requested',
-                                                'policy_revision', $3,
-                                                'correlation_id', $4),
-                             now())",
-                )
-                .bind(Uuid::now_v7())
-                .bind(id.to_string())
-                .bind(policy_revision)
-                .bind(&delivery.correlation_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|err| classify_status_update_failure(&err))?;
-                id
-            }
+            Some(id) => id,
             None => sqlx::query_scalar(
                 "select target_id from git_vault.targets
                      where provider = $1 and external_repository_id = $2
@@ -384,87 +299,21 @@ impl Database {
             .ok_or(VaultError::InvalidDelivery { field: "target_id" })?,
         };
 
-        sqlx::query(
-            "insert into git_vault.desired_state_revisions
-                 (revision_id, target_id, policy_revision, preservation_level, pinned,
-                  include_wiki, include_releases, include_issues, offsite_required,
-                  correlation_id, source, received_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
-             on conflict do nothing",
-        )
-        .bind(Uuid::now_v7())
-        .bind(target_id)
-        .bind(policy_revision)
-        .bind(&delivery.preservation_level)
-        .bind(delivery.pinned.unwrap_or(false))
-        .bind(delivery.include_wiki.unwrap_or(false))
-        .bind(delivery.include_releases.unwrap_or(false))
-        .bind(delivery.include_issues.unwrap_or(false))
-        .bind(delivery.offsite_required.unwrap_or(false))
-        .bind(&delivery.correlation_id)
-        .bind(source)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| classify_status_update_failure(&err))?;
+        revisions::insert_revision(&mut tx, target_id, policy_revision, delivery, Some(source))
+            .await?;
+        let users = &delivery.repository.user_ids;
+        revisions::replace_users(&mut tx, target_id, policy_revision, users).await?;
+        if created.is_some() {
+            // First sight is enrollment (design D6): the insert of the target row IS the status
+            // write, so its event joins the same transaction as null -> requested.
+            moves::move_target(&mut tx, target_id, None, TargetStatus::Requested, None).await?;
+        }
 
         tx.commit()
             .await
             .map_err(|err| classify_status_update_failure(&err))?;
 
         Ok(target_id)
-    }
-
-    /// Reads the one revision that governs a target's reconciliation.
-    ///
-    /// Governance is read-time and number-based (design D3): the maximum delivered revision
-    /// rules regardless of arrival order, while every stale row stays as evidence.
-    ///
-    /// # Errors
-    ///
-    /// [`VaultError::StorageFailed`] for infrastructure failures, logged.
-    pub async fn governing_policy(
-        &self,
-        target_id: Uuid,
-    ) -> Result<Option<GoverningPolicy>, VaultError> {
-        let row: Option<GoverningRow> = sqlx::query_as(
-            "select target_id, policy_revision, preservation_level, pinned,
-                    include_wiki, include_releases, include_issues, offsite_required,
-                    correlation_id
-             from git_vault.desired_state_revisions
-             where target_id = $1
-             order by policy_revision desc
-             limit 1",
-        )
-        .bind(target_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|err| classify_status_update_failure(&err))?;
-
-        Ok(row.map(
-            |(
-                target_id,
-                policy_revision,
-                preservation_level,
-                pinned,
-                include_wiki,
-                include_releases,
-                include_issues,
-                offsite_required,
-                correlation_id,
-            )| {
-                GoverningPolicy {
-                    target_id,
-                    policy_revision,
-                    preservation_level,
-                    pinned,
-                    include_wiki,
-                    include_releases,
-                    include_issues,
-                    offsite_required,
-                    correlation_id,
-                }
-            },
-        ))
     }
 
     /// Reads a target's currently stored status through the closed vocabulary.
@@ -600,36 +449,3 @@ fn governed_inputs(delivery: &ValidatedDelivery) -> Result<(i64, Uuid), VaultErr
     }
     Ok((policy_revision, correlation_key(&delivery.correlation_id)))
 }
-
-/// The one revision that governs a target's reconciliation, as planning may consume it.
-///
-/// The flags stay plain bools because the database columns are NOT NULL; they mirror the
-/// desired-state contract's independent toggles one-to-one.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "five independent contract flags map straight onto five independent columns"
-)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct GoverningPolicy {
-    /// The target this record governs.
-    pub target_id: Uuid,
-    /// The governing revision number.
-    pub policy_revision: i64,
-    /// Preservation level exactly as recorded.
-    pub preservation_level: String,
-    /// Whether the target resists automatic exclusion.
-    pub pinned: bool,
-    /// Whether the wiki repository is included.
-    pub include_wiki: bool,
-    /// Whether releases and their assets are included.
-    pub include_releases: bool,
-    /// Whether issues and comments are included.
-    pub include_issues: bool,
-    /// Whether an off-host copy is required.
-    pub offsite_required: bool,
-    /// The correlation identifier of the governing delivery, verbatim.
-    pub correlation_id: String,
-}
-
-/// One governing-revision row straight from the query; positional order must match the SELECT.
-type GoverningRow = (Uuid, i64, String, bool, bool, bool, bool, bool, String);

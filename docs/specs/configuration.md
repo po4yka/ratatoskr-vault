@@ -47,6 +47,21 @@ Without the `MIRROR__` section there is no mirror lifecycle.
 - `MIRROR__PER_MIRROR_MAX_BYTES` and `MIRROR__GLOBAL_MAX_BYTES` are positive.
 - `MIRROR__MAX_CONCURRENT_OPERATIONS` is 4, and no other value is accepted.
 
+## Git
+
+- `GIT__BINARY` is the absolute path of Git, by default `/usr/bin/git`. `GIT__CREDENTIAL_HELPER` is the absolute path of
+  the helper that this repository ships, by default `/usr/local/bin/git-credential-helper`.
+- `GIT__GITHUB_TOKEN` is an optional secret on one line: a fine-grained token with only `Contents: read`. The
+  [worker](worker.md) says when it is used.
+
+## Snapshots
+
+The `SNAPSHOTS__` section needs the mirror section.
+
+- `SNAPSHOTS__ROOT` is absolute. It and every other root must not be equal or contain each other.
+- `SNAPSHOTS__MAX_BUNDLE_BYTES` is positive: the largest file of a snapshot.
+- `SNAPSHOTS__GLOBAL_MAX_BYTES` is at least that large: the space of all snapshots.
+
 ## Git LFS
 
 The `LFS__` section needs the mirror section.

@@ -88,6 +88,9 @@ impl Database {
 
     /// Atomically reserves projected bytes before Git work starts.
     ///
+    /// `requested_bytes` is the whole size that the mirror may have after the run. The global sum
+    /// holds the stored bytes of the other mirrors, or their reservation when that is larger.
+    ///
     /// A transaction-scoped advisory lock serializes the global sum. That makes the read-check-
     /// insert sequence safe across workers without introducing an arbitrary singleton row. A
     /// refusal writes nothing, so it cannot mutate another admitted run's reservation.
@@ -127,9 +130,17 @@ impl Database {
         .await
         .map_err(storage_failure)?;
         let global_reserved: i64 = sqlx::query_scalar(
-            "select coalesce(sum(reserved_bytes), 0)::bigint
-             from git_vault.mirror_quota_reservations",
+            "with reserved as (
+                 select target_id, sum(reserved_bytes) as bytes
+                 from git_vault.mirror_quota_reservations group by target_id
+             )
+             select coalesce(sum(case
+                 when target_id = $1 then coalesce(reserved.bytes, 0)
+                 else greatest(coalesce(reserved.bytes, 0), coalesce(mirrors.bytes_on_disk, 0))
+             end), 0)::bigint
+             from git_vault.mirrors full join reserved using (target_id)",
         )
+        .bind(target_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(storage_failure)?;

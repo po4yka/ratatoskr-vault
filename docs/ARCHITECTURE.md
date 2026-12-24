@@ -134,7 +134,6 @@ A desired-state event identifies:
 - policy revision;
 - pin and retention settings;
 - optional asset collectors;
-- off-host requirement;
 - credential reference or access strategy;
 - correlation and actor metadata.
 
@@ -459,10 +458,10 @@ Storage locations record:
 - last verification;
 - retention/immutability controls.
 
-Required off-host policy blocks aggregate `healthy` status until every manifest-required artifact
-has a verified placement. Local verification remains separate immutable evidence. Optional target
-failure does not degrade aggregate health when all required placements are complete; no required
-target is an explicit misconfiguration for an offsite-required policy.
+The configuration of the replica targets asks for the copies, not the policy. A required target blocks
+aggregate `healthy` status until every manifest-required artifact has a verified placement there. Local
+verification remains separate immutable evidence. An optional target that misses a copy does not hold
+the status back; without a configured target nothing is copied and nothing is missing.
 
 ## 14. Restore verification
 
@@ -496,9 +495,8 @@ create-new files in the drill-owned subtree, re-hashes them, and republishes the
 local content-addressed store before the existing network-disabled Git stages. Reports persist the
 actual source target, and `replica_required` never falls back locally.
 
-The scheduler reads only successful terminal evidence, orders absent/oldest success first, and
-admits a finite configured sample subject to aggregate scratch bytes and concurrency. Capacity and
-byte deferrals remain visible and due. Failed verification and restore reports atomically record
+The worker drills the newest checked snapshot of each target at the configured interval, subject to
+aggregate scratch bytes and concurrency (`docs/specs/worker.md`). Failed verification and restore reports atomically record
 versioned facts in `git_vault.events`; this does not imply an event publisher or downstream alert consumer is
 deployed.
 
@@ -526,7 +524,6 @@ The optional `restore-verifier` tool can run without the main Vault service, usi
 - target active/inactive state;
 - grace period;
 - snapshot count and age;
-- off-host requirement;
 - legal/user hold;
 - storage pressure;
 - successful replacement snapshot;
@@ -602,9 +599,11 @@ load target and latest desired state
 -> compute one or more safe actions
 -> execute action with durable transition
 -> verify outcome
--> publish state event
+-> record state event
 -> release lease
 ```
+
+`docs/specs/worker.md` says how the worker does this today.
 
 Reconciliation is convergent. Replaying the same event or restarting a worker produces the same desired result without duplicate destructive effects.
 

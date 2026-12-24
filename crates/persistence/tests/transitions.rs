@@ -11,7 +11,7 @@
     reason = "assertions in a test binary"
 )]
 
-use ratatoskr_vault_core::delivery::ValidatedDelivery;
+use ratatoskr_vault_core::delivery::{RepositoryFacts, ValidatedDelivery};
 use ratatoskr_vault_core::target_state::TargetStatus;
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use uuid::Uuid;
@@ -34,9 +34,9 @@ fn governing(policy_revision: u64, correlation_id: &str) -> ValidatedDelivery {
         include_wiki: Some(false),
         include_releases: Some(true),
         include_issues: Some(true),
-        offsite_required: Some(true),
         correlation_id: correlation_id.to_owned(),
         policy_revision: Some(policy_revision),
+        repository: RepositoryFacts::default(),
     }
 }
 
@@ -336,7 +336,7 @@ async fn deletion_transitions_require_stage_evidence() {
     seed_deletion_plan(&fixture, early_target, false).await;
     let early = fixture
         .database
-        .set_target_status(early_target, TargetStatus::Deleting)
+        .set_target_status(early_target, TargetStatus::Deleting, None)
         .await;
     assert!(early.is_err(), "excluded -> deleting must not bypass grace");
 
@@ -344,7 +344,7 @@ async fn deletion_transitions_require_stage_evidence() {
     let (plan_id, tombstone_id, artifact_id) = seed_deletion_plan(&fixture, target, true).await;
     fixture
         .database
-        .set_target_status(target, TargetStatus::Deleting)
+        .set_target_status(target, TargetStatus::Deleting, None)
         .await
         .expect("grace-complete evidenced deletion may start");
     let premature = sqlx::query(
@@ -423,7 +423,7 @@ async fn deletion_transitions_require_stage_evidence() {
     .expect("deleting -> deleted must accept complete evidence");
     let reactivation = fixture
         .database
-        .set_target_status(target, TargetStatus::Requested)
+        .set_target_status(target, TargetStatus::Requested, None)
         .await;
     assert!(reactivation.is_err(), "deleted is terminal");
 

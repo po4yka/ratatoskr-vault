@@ -481,3 +481,50 @@ fn bus_section_is_validated_and_needs_a_database() {
         );
     }
 }
+
+/// The whole snapshot and mirror configuration, with one change.
+fn storage_config(change: (&str, &str)) -> Result<config::VaultConfig, ConfigError> {
+    let mut figment = config::figment()
+        .merge(Serialized::default("mirror.root", "/srv/vault"))
+        .merge(Serialized::default("mirror.work_root", "/srv/work"))
+        .merge(Serialized::default("mirror.per_mirror_max_bytes", 1024_u64))
+        .merge(Serialized::default("mirror.global_max_bytes", 4096_u64))
+        .merge(Serialized::default("snapshots.root", "/srv/snapshots"))
+        .merge(Serialized::default("snapshots.max_bundle_bytes", 1024_u64))
+        .merge(Serialized::default("snapshots.global_max_bytes", 4096_u64));
+    figment = match change.1.parse::<u64>() {
+        Ok(number) => figment.merge(Serialized::default(change.0, number)),
+        Err(_) => figment.merge(Serialized::default(change.0, change.1)),
+    };
+    config::load_from(figment)
+}
+
+#[test]
+fn unusable_git_and_snapshot_settings_are_refused_by_name() {
+    storage_config(("git.binary", "/usr/bin/git")).expect("the unchanged configuration is valid");
+    for change in [
+        ("git.binary", "git"),
+        ("git.credential_helper", "helper"),
+        ("git.github_token", "two\nlines"),
+        ("snapshots.root", "relative"),
+        ("snapshots.root", "/srv/vault/inside"),
+        ("snapshots.max_bundle_bytes", "0"),
+        ("snapshots.global_max_bytes", "1023"),
+    ] {
+        let report = storage_config(change)
+            .expect_err("the change must be refused")
+            .report();
+        assert!(report.contains(change.0), "{change:?}\n{report}");
+        assert!(!report.contains("lines"), "a secret is never shown");
+    }
+}
+
+#[test]
+fn the_token_is_in_no_rendering_of_the_configuration() {
+    let config = storage_config(("git.github_token", "fixture-token")).expect("a valid token");
+    let rendered = format!(
+        "{config:?} {}",
+        serde_json::to_string(&config).expect("the configuration serializes")
+    );
+    assert!(!rendered.contains("fixture-token"), "{rendered}");
+}

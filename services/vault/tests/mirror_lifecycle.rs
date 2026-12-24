@@ -12,7 +12,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use ratatoskr_vault::mirror_lifecycle::{MirrorLifecycle, MirrorLifecycleSettings, MirrorRequest};
+use ratatoskr_vault_core::error::FailureClass;
 use ratatoskr_vault_core::mirror::MirrorResult;
+use ratatoskr_vault_gitrunner::Credentials;
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use uuid::Uuid;
 
@@ -122,7 +124,7 @@ async fn initial_clone_of_local_fixture_publishes_verified_mirror_and_transition
         .run(MirrorRequest::new(
             target_id,
             format!("file://{}", source.display()),
-            4096,
+            500_000,
         ))
         .await
         .expect("the local fixture clone succeeds");
@@ -201,7 +203,7 @@ async fn cancelled_clone_removes_staging_and_releases_capacity() {
 
     let outcome = lifecycle
         .run_cancellable(
-            MirrorRequest::new(target_id, format!("file://{}", source.display()), 4096),
+            MirrorRequest::new(target_id, format!("file://{}", source.display()), 500_000),
             &mut cancellation,
         )
         .await
@@ -237,7 +239,7 @@ async fn cancelled_fetch_keeps_prior_mirror_and_next_run_fetches_pending_commit(
         MirrorLifecycleSettings::for_test(root.join("published"), root.join("work"), git_binary()),
     )
     .expect("lifecycle");
-    let request = MirrorRequest::new(target_id, format!("file://{}", source.display()), 4096);
+    let request = MirrorRequest::new(target_id, format!("file://{}", source.display()), 500_000);
     lifecycle.run(request.clone()).await.expect("initial clone");
 
     std::fs::write(source.join("README"), "second\n").expect("second source content");
@@ -314,7 +316,7 @@ async fn integrity_check_failure_marks_target_degraded_and_preserves_last_succes
         MirrorLifecycleSettings::for_test(root.join("published"), root.join("work"), git_binary()),
     )
     .expect("lifecycle");
-    let request = MirrorRequest::new(target_id, format!("file://{}", source.display()), 4096);
+    let request = MirrorRequest::new(target_id, format!("file://{}", source.display()), 500_000);
     lifecycle.run(request.clone()).await.expect("initial clone");
     let mirror = lifecycle.mirror_path(target_id).expect("mirror path");
     let bytes_before: i64 =
@@ -396,7 +398,7 @@ async fn fifth_mirror_operation_waits_for_one_of_four_admissions() {
     let mut first_four = Vec::new();
     for target_id in targets.iter().take(4) {
         let lifecycle = lifecycle.clone();
-        let request = MirrorRequest::new(*target_id, source_url.clone(), 4096);
+        let request = MirrorRequest::new(*target_id, source_url.clone(), 500_000);
         first_four.push(tokio::spawn(async move { lifecycle.run(request).await }));
     }
     for _ in 0..4 {
@@ -408,7 +410,7 @@ async fn fifth_mirror_operation_waits_for_one_of_four_admissions() {
 
     let fifth = {
         let lifecycle = lifecycle.clone();
-        let request = MirrorRequest::new(targets[4], source_url, 4096);
+        let request = MirrorRequest::new(targets[4], source_url, 500_000);
         tokio::spawn(async move { lifecycle.run(request).await })
     };
     tokio::task::yield_now().await;
@@ -432,6 +434,176 @@ async fn fifth_mirror_operation_waits_for_one_of_four_admissions() {
         .await
         .expect("fifth join")
         .expect("fifth succeeds after release");
+
+    fixture.cleanup().await.expect("cleanup");
+    std::fs::remove_dir_all(root).expect("owned scratch cleanup");
+}
+
+/// A mirror of the fixture source with this reservation, run once: the result, the failure class
+/// and whether a mirror is published.
+async fn run_once(
+    lifecycle: &MirrorLifecycle,
+    target_id: Uuid,
+    source: &Path,
+    reservation: u64,
+) -> (MirrorResult, Option<FailureClass>, bool) {
+    let outcome = lifecycle
+        .run(MirrorRequest::new(
+            target_id,
+            format!("file://{}", source.display()),
+            reservation,
+        ))
+        .await
+        .expect("the run is recorded");
+    let published = lifecycle.mirror_path(target_id).expect("mirror path");
+    (
+        outcome.result(),
+        outcome.failure_class(),
+        published.exists(),
+    )
+}
+
+#[tokio::test]
+async fn a_clone_over_its_reservation_publishes_nothing() {
+    let fixture = TestDatabase::create().await.expect("disposable database");
+    let root = scratch();
+    let source = source_fixture(&root);
+    let target_id = enrolled_target(&fixture).await;
+    let lifecycle = MirrorLifecycle::new(
+        fixture.database.clone(),
+        MirrorLifecycleSettings::for_test(root.join("published"), root.join("work"), git_binary()),
+    )
+    .expect("lifecycle");
+
+    let (result, class, published) = run_once(&lifecycle, target_id, &source, 4096).await;
+    assert_eq!(result, MirrorResult::QuotaRefused);
+    assert_eq!(class, Some(FailureClass::QuotaExceeded));
+    assert!(!published);
+    let staged = std::fs::read_dir(root.join("work/runs"))
+        .expect("the run root")
+        .count();
+    assert_eq!(staged, 0, "the partial clone is gone");
+
+    fixture.cleanup().await.expect("cleanup");
+    std::fs::remove_dir_all(root).expect("owned scratch cleanup");
+}
+
+#[tokio::test]
+async fn an_empty_and_a_missing_repository_have_a_class_of_their_own() {
+    let fixture = TestDatabase::create().await.expect("disposable database");
+    let root = scratch();
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).expect("source root");
+    git(&["init", "-q", "--initial-branch=main"], &empty);
+    let lifecycle = MirrorLifecycle::new(
+        fixture.database.clone(),
+        MirrorLifecycleSettings::for_test(root.join("published"), root.join("work"), git_binary()),
+    )
+    .expect("lifecycle");
+
+    for (source, expected) in [
+        (empty, FailureClass::UnsupportedSource),
+        (root.join("missing"), FailureClass::RepositoryUnavailable),
+    ] {
+        let target_id = enrolled_target(&fixture).await;
+        let (_result, class, published) = run_once(&lifecycle, target_id, &source, 500_000).await;
+        assert_eq!((class, published), (Some(expected), false));
+    }
+
+    fixture.cleanup().await.expect("cleanup");
+    std::fs::remove_dir_all(root).expect("owned scratch cleanup");
+}
+
+/// A Git that was killed leaves its lock, and every later fetch would stop at it.
+#[tokio::test]
+async fn a_fetch_clears_the_locks_and_the_partial_files_of_a_killed_git() {
+    let fixture = TestDatabase::create().await.expect("disposable database");
+    let root = scratch();
+    let source = source_fixture(&root);
+    let target_id = enrolled_target(&fixture).await;
+    let lifecycle = MirrorLifecycle::new(
+        fixture.database.clone(),
+        MirrorLifecycleSettings::for_test(root.join("published"), root.join("work"), git_binary()),
+    )
+    .expect("lifecycle");
+    let (first, _class, _published) = run_once(&lifecycle, target_id, &source, 500_000).await;
+    assert!(first.is_success());
+    let mirror = lifecycle.mirror_path(target_id).expect("mirror path");
+    let leftovers = [
+        mirror.join("packed-refs.lock"),
+        mirror.join("refs/heads/main.lock"),
+        mirror.join("objects/pack/tmp_pack_dead"),
+    ];
+    for leftover in &leftovers {
+        std::fs::create_dir_all(leftover.parent().expect("a parent")).expect("its directory");
+        std::fs::write(leftover, "dead").expect("the leftover");
+    }
+
+    let (second, class, _published) = run_once(&lifecycle, target_id, &source, 500_000).await;
+    assert!(second.is_success(), "{class:?}");
+    assert!(leftovers.iter().all(|leftover| !leftover.exists()));
+
+    fixture.cleanup().await.expect("cleanup");
+    std::fs::remove_dir_all(root).expect("owned scratch cleanup");
+}
+
+/// A Git in front of a host that answers only a caller with a credential.
+fn git_of_a_closed_host(root: &Path) -> PathBuf {
+    let script = root.join("closed-git");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+         *.helper=/*) echo with >> \"$0.log\"; exec /usr/bin/git \"$@\";;\n\
+         *' clone '*|*' fetch '*) echo without >> \"$0.log\"\n\
+           echo \"fatal: could not read Username for 'https://github.com'\" >&2; exit 128;;\n\
+         *) exec /usr/bin/git \"$@\";;\n\
+         esac\n",
+    )
+    .expect("the script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    script
+}
+
+#[tokio::test]
+async fn a_credential_goes_out_only_after_the_host_asked_and_is_remembered() {
+    let fixture = TestDatabase::create().await.expect("disposable database");
+    let root = scratch();
+    let source = source_fixture(&root);
+    let target_id = enrolled_target(&fixture).await;
+    let closed = git_of_a_closed_host(&root);
+    let lifecycle = MirrorLifecycle::new(
+        fixture.database.clone(),
+        MirrorLifecycleSettings::for_test(root.join("published"), root.join("work"), closed),
+    )
+    .expect("lifecycle");
+    let request = MirrorRequest::new(target_id, format!("file://{}", source.display()), 500_000);
+    let token = Some(Credentials {
+        username: "x-access-token".to_owned(),
+        password: "fixture".to_owned(),
+    });
+    let log = || std::fs::read_to_string(root.join("closed-git.log")).expect("the calls");
+
+    let refused = lifecycle.run(request.clone()).await.expect("recorded");
+    assert_eq!(refused.failure_class(), Some(FailureClass::AuthRequired));
+    assert_eq!(log(), "without\n");
+
+    let private = request.clone().with_credentials(token.clone(), false);
+    assert!(lifecycle.run(private).await.expect("recorded").is_success());
+    assert_eq!(log(), "without\nwithout\nwith\n");
+    let access = fixture.database.target_access(target_id).await;
+    assert_eq!(access.expect("the target"), (false, true));
+
+    let known = request.clone().with_credentials(token, true);
+    assert!(lifecycle.run(known).await.expect("recorded").is_success());
+    assert_eq!(log(), "without\nwithout\nwith\nwith\n");
+
+    // The same question about a mirror that Vault once read without a login means: it is gone.
+    let gone = lifecycle.run(request).await.expect("recorded");
+    assert_eq!(
+        gone.failure_class(),
+        Some(FailureClass::RepositoryUnavailable)
+    );
 
     fixture.cleanup().await.expect("cleanup");
     std::fs::remove_dir_all(root).expect("owned scratch cleanup");

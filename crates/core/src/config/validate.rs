@@ -72,6 +72,8 @@ pub(crate) fn validate(config: &VaultConfig) -> Vec<Violation> {
     found.extend(database_violations(config));
     found.extend(otlp_violations(config));
     found.extend(mirror_violations(config));
+    found.extend(git_violations(config));
+    found.extend(snapshot_violations(config));
     found.extend(lfs_violations(config));
     found.extend(verification_violations(config));
     found.extend(replica_violations(config));
@@ -380,6 +382,80 @@ fn mirror_violations(config: &VaultConfig) -> Vec<Violation> {
         });
     }
 
+    found
+}
+
+/// The executables are named by absolute paths, and an empty token is a mistake, not an absence.
+fn git_violations(config: &VaultConfig) -> Vec<Violation> {
+    let mut found = Vec::new();
+    if !config.git.binary.is_absolute() {
+        found.push(Violation {
+            key: "git.binary",
+            env_var: "RATATOSKR__GIT__BINARY",
+            rule: "must be the absolute path of the git executable",
+        });
+    }
+    if !config.git.credential_helper.is_absolute() {
+        found.push(Violation {
+            key: "git.credential_helper",
+            env_var: "RATATOSKR__GIT__CREDENTIAL_HELPER",
+            rule: "must be the absolute path of the shipped git-credential-helper",
+        });
+    }
+    let unusable = config.git.github_token.as_ref().is_some_and(|token| {
+        let token = token.expose_secret();
+        token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic())
+    });
+    if unusable {
+        found.push(Violation {
+            key: "git.github_token",
+            env_var: "RATATOSKR__GIT__GITHUB_TOKEN",
+            rule: "must be a token without spaces or control characters; leave it out to have none",
+        });
+    }
+    found
+}
+
+/// The snapshot store has a root of its own and finite budgets.
+fn snapshot_violations(config: &VaultConfig) -> Vec<Violation> {
+    let mut found = Vec::new();
+    let Some(snapshots) = config.snapshots.as_ref() else {
+        return found;
+    };
+    let others = [
+        config.mirror.as_ref().map(|mirror| &mirror.root),
+        config.mirror.as_ref().map(|mirror| &mirror.work_root),
+        config
+            .verification
+            .as_ref()
+            .map(|check| &check.scratch_root),
+    ];
+    if !snapshots.root.is_absolute()
+        || others
+            .into_iter()
+            .flatten()
+            .any(|other| paths_overlap(&snapshots.root, other))
+    {
+        found.push(Violation {
+            key: "snapshots.root",
+            env_var: "RATATOSKR__SNAPSHOTS__ROOT",
+            rule: "must be an absolute root disjoint from the mirror, work and scratch roots",
+        });
+    }
+    if snapshots.max_bundle_bytes == 0 {
+        found.push(Violation {
+            key: "snapshots.max_bundle_bytes",
+            env_var: "RATATOSKR__SNAPSHOTS__MAX_BUNDLE_BYTES",
+            rule: "must be a positive finite byte budget",
+        });
+    }
+    if snapshots.global_max_bytes < snapshots.max_bundle_bytes {
+        found.push(Violation {
+            key: "snapshots.global_max_bytes",
+            env_var: "RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES",
+            rule: "must be a finite byte budget of at least snapshots.max_bundle_bytes",
+        });
+    }
     found
 }
 

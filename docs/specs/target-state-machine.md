@@ -7,14 +7,14 @@ map, so a manual `UPDATE` meets the same rule as Vault.
 
 | From | To |
 | --- | --- |
-| `requested` | `cloning`, `excluded` |
+| `requested` | `cloning`, `fetching`, `degraded`, `excluded` |
 | `cloning` | `ready`, `degraded`, `excluded` |
-| `ready` | `fetching`, `degraded`, `paused`, `excluded` |
+| `ready` | `fetching`, `snapshotting`, `degraded`, `paused`, `excluded` |
 | `fetching` | `snapshotting`, `ready`, `degraded`, `paused`, `excluded` |
-| `snapshotting` | `verifying`, `degraded` |
-| `verifying` | `healthy`, `degraded` |
-| `healthy` | `fetching`, `degraded`, `paused`, `excluded` |
-| `degraded` | `fetching`, `cloning`, `paused`, `excluded` |
+| `snapshotting` | `verifying`, `degraded`, `excluded` |
+| `verifying` | `healthy`, `fetching`, `degraded`, `excluded` |
+| `healthy` | `fetching`, `verifying`, `degraded`, `paused`, `excluded` |
+| `degraded` | `fetching`, `cloning`, `verifying`, `paused`, `excluded` |
 | `paused` | `ready`, `excluded` |
 | `excluded` | `requested`, `deleting` |
 | `deleting` | `deleted` |
@@ -34,13 +34,11 @@ map, so a manual `UPDATE` meets the same rule as Vault.
 
 ## Events
 
-- A move by reconciliation commits the new status together with exactly one `vault.target.state_changed.v1` in
+- Every move, whoever makes it, commits the new status together with exactly one `vault.target.state_changed.v1` in
   `git_vault.events`. The event names the target, the previous and the new status, the governing policy
-  revision and the correlation id. The first enrolment has no previous status. If the transaction fails, neither the status
+  revision, the correlation id and, for `degraded`, the class of the failure. The first enrolment has no previous status. If the transaction fails, neither the status
   nor the event remains.
 - A write of the current status is an annotation. It succeeds and produces no event.
-- Planned: the same event for the moves of the mirror lifecycle, the collectors and the deletion worker. Today
-  they write the status without an event.
 
 ## Agreement
 

@@ -34,6 +34,7 @@ text.
 | `database` | The last background probe failed | `dependency_unavailable` |
 | `drain` | A shutdown signal arrived | `shutdown_requested` |
 | `outbox` | The relay does not run, or its oldest message is stuck | `starting`, `restarting`, `publish_failed` |
+| `worker` | The [worker](worker.md) cannot read its work | `starting`, `restarting`, `database_unavailable` |
 | `ratatoskr_vault_backup_policy` | The consumer of the policy commands does not run, or one command takes more than 10 minutes | `starting`, `restarting`, `message_overdue` |
 | `startup` | A configured listener is not bound yet | `startup_incomplete` |
 

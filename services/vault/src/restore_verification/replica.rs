@@ -3,9 +3,11 @@
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
-use ratatoskr_vault_blobstore::LocalBlobStore;
 use ratatoskr_vault_blobstore::replica::{ReplicaError, ReplicaStore};
+use ratatoskr_vault_blobstore::{BlobStoreError, LocalBlobStore};
 use uuid::Uuid;
+
+use crate::run_dir::RunDir;
 
 use super::{
     DrillResult, RestoreDrill, RestoreDrillReport, RestoreSource, StageReport, VerificationFailure,
@@ -31,10 +33,10 @@ impl RestoreDrill {
             .scratch_root
             .join("runs")
             .join(drill_id.to_string());
+        let _cleanup = RunDir(run_root.clone());
         let result = self
             .execute_from_replica(&run_root, verification, replica)
             .await;
-        let _ignored = std::fs::remove_dir_all(&run_root);
         build_drill_report(
             drill_id,
             verification,
@@ -74,12 +76,15 @@ impl RestoreDrill {
             if let Err(error) = replica.download_verified(reference, &destination).await {
                 return acquisition_failure(acquisition_started, replica_failure(error));
             }
-            if download_store
-                .publish_file(reference, &destination)
-                .is_err()
-            {
-                return acquisition_failure(acquisition_started, VerificationFailure::HashMismatch);
+            if let Err(error) = download_store.publish_file(reference, &destination) {
+                let failure = match error {
+                    BlobStoreError::Io(_) => VerificationFailure::DiskFull,
+                    _ => VerificationFailure::HashMismatch,
+                };
+                return acquisition_failure(acquisition_started, failure);
             }
+            // The store holds the bytes now, and one copy less keeps the drill inside its budget.
+            let _ignored = std::fs::remove_file(&destination);
         }
         let acquisition_stage = StageReport {
             stage: "replica_acquire",

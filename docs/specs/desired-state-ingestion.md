@@ -21,6 +21,13 @@ the statuses.
 - Only the highest revision governs, whatever the order of arrival. An older revision that arrives late is
   stored, but it changes no status and produces no event.
 
+## Users
+
+- A delivery names the users in whose catalog the repository is. They are current state in `target_users`: the governing
+  revision replaces them, and a user that it does not name is removed. The revision rows, the events and the logs
+  hold no user id.
+- Without a user the target is visible to nobody. Its mirror stays.
+
 ## Convergence
 
 | Governing level | Target | Result |
@@ -33,13 +40,15 @@ the statuses.
 - A first delivery with `none` also creates the target, and the same cycle excludes it.
 - The status, the tombstone and the governing revision commit together. The tombstone holds the revision and
   the grace deadline, 30 days later.
-- Known limit: a target in `snapshotting` or `verifying` cannot move to `excluded`. The withdrawal then fails
-  with an error, and a later cycle must try it again.
+- A target can be withdrawn while the worker acts on it. The job then ends without a failure, and its result does not
+  move the target.
 - Convergence never deletes snapshot bytes. A cancelled plan stays as audit evidence.
 - After a deletion stage has started, reactivation is refused.
 - A second pass over the same governing revision changes nothing, adds no revision and emits no event.
 - `include_releases` and `include_issues` are reported as divergences, because no collector supports them.
-- The cycle reports clone, fetch and snapshot work as planned, not as executable.
+- The cycle stores the work for the [worker](worker.md) and never waits for Git. A revision makes the work due at once
+  when it changed the level, the wiki flag, the owner, the name or the cadence. Any other revision leaves the times
+  alone.
 
 Tests: `crates/persistence/tests/ingest.rs`, `crates/persistence/tests/transitions.rs`,
 `services/vault/tests/reconcile.rs`.

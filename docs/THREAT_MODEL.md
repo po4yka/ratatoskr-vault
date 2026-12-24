@@ -11,6 +11,16 @@ Private repository content, credentials, host filesystem/network, Git process in
 - **Resource bomb:** disk/object/ref/file/process/time/network quotas and backpressure.
 - **Command injection:** no shell; fixed executable and validated args.
 - **Credential exfiltration:** scoped non-interactive credentials, isolated process, redacted output, restricted egress where feasible.
+- **GitHub token:** optional, one fine-grained token with only `Contents: read`. Git gets it through the
+  helper and only after GitHub asked for a login, so a public repository never sees it. It is not on
+  the bus and not in the database.
+- **Source from a message:** a policy carries an owner and a name and never a URL. Vault builds the
+  address itself, and Git gets it after `--`.
+- **Personal data:** `target_users` holds user ids, which only decide who sees a mirror. They are in no
+  log, metric, event or append-only row, and a policy without a user removes the id. Vault does not
+  consume the account erasure yet; that contract stays unwired until several users exist.
+- **Another repository under an old name:** Vault takes the new refs, and the earlier snapshots stay.
+  It cannot tell this case from a forced push that replaced every commit.
 - **Corrupt/tampered backup:** cryptographic hashes, Git verification, immutable replicas, manifest comparison, restore drills.
 - **Off-host credential/endpoint abuse:** credentials exist only in environment-backed secret fields; endpoints reject user information/query/fragment and plaintext non-loopback HTTP; object keys derive only from immutable digests.
 - **Remote outage or stalled multipart:** independent finite worker permits/deadlines, bounded durable backlog, closed failure classes, cooperative multipart abort, expiring recoverable leases, and unchanged local verification evidence.

@@ -5,8 +5,9 @@
 > **Status:** preservation through Git LFS and wiki sibling targets is implemented. A healthy bare
 > mirror produces an all-ref bundle and signed content-addressed manifest; LFS-enabled targets add
 > verified objects, and restore drills reconstruct them without source or live-mirror access.
-> These are library components with tests: the running process serves the operator plane and the
-> backup-policy lane, and it does not yet execute mirrors for the enrolled targets.
+> The process consumes the backup policy and works through its targets: clone, fetch, snapshot,
+> check, S3 copy and restore drill ([docs/specs/worker.md](docs/specs/worker.md)). Retention is a
+> library component with tests, and nothing schedules it yet.
 > Provider-API auxiliary collectors remain approval-gated and absent.
 
 > [!IMPORTANT]
@@ -60,7 +61,6 @@ retention_policy
 include_wiki
 include_releases
 include_issues
-offsite_required
 ```
 
 Vault independently reconciles that policy with actual storage. A successful policy write does not imply that a mirror or off-host snapshot already exists; clients inspect convergence and verification state separately.
@@ -426,4 +426,4 @@ in `services/vault/src/policy_bus` verifies the Edge-provisioned durable
 `ratatoskr_vault_backup_policy`, a command ledger makes a redelivery a no-op, and an ack-gated relay
 publishes exactly one `vault.backup_policy.acknowledged.v1` per policy version. The bus identity is
 `deploy/nats/identity.conf`; its nkey seed is `/etc/ratatoskr/vault.nkey`, named by
-`RATATOSKR__BUS__NKEY_SEED_PATH`. Running the mirrors for the enrolled targets is still planned.
+`RATATOSKR__BUS__NKEY_SEED_PATH`. The worker needs the storage settings of `.env.example` on top.

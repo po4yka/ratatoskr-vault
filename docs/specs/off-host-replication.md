@@ -1,8 +1,7 @@
 # Off-host replication
 
-How Vault copies snapshot artifacts to S3-compatible storage and proves that the copy is intact. The worker
-exists as a library with tests, and the binary does not schedule it yet. [Configuration](configuration.md)
-lists the settings of a replica target.
+How Vault copies snapshot artifacts to S3-compatible storage and proves that the copy is intact. The
+[worker](worker.md) says when. [Configuration](configuration.md) lists the settings of a replica target.
 
 ## Upload and verification
 
@@ -23,6 +22,9 @@ lists the settings of a replica target.
 - One pass admits work only inside the item, byte and concurrency limits. The rest is reported as deferred. It
   stays due, because it is read from the database again, and it is neither queued without a limit nor counted
   as complete.
+- At the start Vault stores which targets the configuration names. A target that is no longer named or is disabled gets
+  no work and counts for no health. Its placements stay.
+- An artifact of an expired or deleted snapshot is not due.
 - An artifact whose deletion plan has started is not due and cannot be claimed. Planned: the same check when a
   running upload finishes. Today an upload that began before the deletion can still record its placement.
 

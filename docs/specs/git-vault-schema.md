@@ -23,7 +23,7 @@ rows mean. This page lists the rules that the database itself enforces.
 
 | Subject | Tables |
 | --- | --- |
-| Targets | `targets`, `desired_state_revisions` |
+| Targets | `targets`, `target_users`, `desired_state_revisions`, `target_work` |
 | Mirrors | `mirrors`, `sync_runs`, `mirror_lifecycle_runs`, `mirror_quota_reservations`, `collector_runs`, `lfs_snapshot_objects` |
 | Snapshots | `snapshots`, `snapshot_artifacts`, `manifests`, `storage_locations` |
 | Verification | `integrity_checks`, `restore_drills` |
@@ -38,7 +38,12 @@ rows mean. This page lists the rules that the database itself enforces.
 - A repository is unique by provider and external id.
 - The mirror path is `mirrors/<2 characters>/<uuid>.git`, so no provider name or source URL can become a
   path. Mirror states are `absent`, `initializing`, `ready`, `degraded` and `quarantined`.
-- A revision row keeps the correlation id as text and names the inbox source that delivered it.
+- A revision row keeps the correlation id as text and names the inbox source that delivered it. It holds the owner and
+  the name of the repository together or neither of them, with the characters that the contract allows.
+- `degraded_reason` is a failure class and exists only while the target is `degraded`.
+- `target_work` has one row for each target and task, `mirror`, `verify`, `copy` or `drill`: when it is due, who holds
+  the lease until when, and the failures in a row with their class and the time of the first one.
+- `target_users` holds personal data and only the current users of a target.
 
 ## Snapshots
 

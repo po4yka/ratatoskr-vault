@@ -56,7 +56,7 @@ async fn required_replication_inventory_includes_every_manifest_lfs_object() {
 
     let due = fixture
         .database
-        .due_replication_units(replica_target_id, 0, 8)
+        .due_replication_units(replica_target_id, None, 0, 8)
         .await
         .expect("complete inventory");
     assert_eq!(
@@ -248,6 +248,7 @@ async fn reverification_appends_attempt_and_advances_inventory() {
         .database
         .due_replication_units(
             replica_target_id,
+            None,
             second.last_verified_at.saturating_add(1),
             3,
         )
@@ -375,7 +376,7 @@ async fn deletion_staged_artifacts_are_not_due_or_claimable() {
 
     let due = fixture
         .database
-        .due_replication_units(replica_target_id, 0, 8)
+        .due_replication_units(replica_target_id, None, 0, 8)
         .await
         .expect("due replication read");
     assert!(

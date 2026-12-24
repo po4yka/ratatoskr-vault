@@ -40,6 +40,93 @@ pub fn correlation_key(correlation_id: &str) -> Uuid {
         .unwrap_or_else(|_| Uuid::new_v5(&CORRELATION_NAMESPACE, correlation_id.as_bytes()))
 }
 
+/// Where a repository is, in the words of its provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositorySource {
+    /// The account that owns the repository.
+    pub owner: String,
+    /// The name of the repository.
+    pub name: String,
+}
+
+impl RepositorySource {
+    /// The address of the repository below `base`, such as `https://github.com`.
+    #[must_use]
+    pub fn url(&self, base: &str) -> String {
+        format!("{base}/{}/{}.git", self.owner, self.name)
+    }
+
+    /// Both words go into a URL, so only the characters that the contract allows pass.
+    fn is_valid(&self) -> bool {
+        let clean = |word: &str, longest: usize, extra: &[char]| {
+            (1..=longest).contains(&word.len())
+                && word
+                    .chars()
+                    .all(|letter| letter.is_ascii_alphanumeric() || extra.contains(&letter))
+        };
+        clean(&self.owner, 39, &['-', '_'])
+            && !self.owner.starts_with(['-', '_'])
+            && clean(&self.name, 100, &['-', '_', '.'])
+            && !matches!(self.name.as_str(), "." | "..")
+    }
+}
+
+/// How often a mirror is refreshed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cadence {
+    /// On every change. Vault hears of no change, so it looks every hour.
+    Eager,
+    /// Once a day.
+    #[default]
+    Daily,
+    /// Once a week.
+    Weekly,
+}
+
+impl Cadence {
+    /// The stored word.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Eager => "eager",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+
+    /// Reads the stored word.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::Eager, Self::Daily, Self::Weekly]
+            .into_iter()
+            .find(|cadence| cadence.as_str() == word)
+    }
+
+    /// The time from one successful fetch to the next one.
+    #[must_use]
+    pub const fn interval(self) -> std::time::Duration {
+        match self {
+            Self::Eager => std::time::Duration::from_hours(1),
+            Self::Daily => std::time::Duration::from_hours(24),
+            Self::Weekly => std::time::Duration::from_hours(24 * 7),
+        }
+    }
+}
+
+/// What a delivery says about the repository itself, apart from the wanted preservation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RepositoryFacts {
+    /// Absent while the producer does not name the repository. Vault then cannot clone it.
+    pub source: Option<RepositorySource>,
+    /// The refresh cadence.
+    pub cadence: Cadence,
+    /// The size that the producer expects, in bytes.
+    pub size_hint_bytes: Option<u64>,
+    /// The users in whose catalog the repository is. Personal data: it is in no log, no event and
+    /// no metric.
+    pub user_ids: Vec<Uuid>,
+}
+
 /// A desired-state record exactly as delivered, before any validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesiredStateDelivery {
@@ -53,12 +140,12 @@ pub struct DesiredStateDelivery {
     pub include_releases: Option<bool>,
     /// Whether issues and comments are included; absent means the delivery omitted it.
     pub include_issues: Option<bool>,
-    /// Whether an off-host copy is required; absent means the delivery omitted it.
-    pub offsite_required: Option<bool>,
     /// Identifier correlating this delivery with its origin request.
     pub correlation_id: String,
     /// Monotonic per-target revision; an absent revision cannot be ordered against stored state.
     pub policy_revision: Option<u64>,
+    /// Where the repository is and how often it is fetched.
+    pub repository: RepositoryFacts,
 }
 
 /// The validated form of a delivery; only this may drive planning and persistence.
@@ -74,12 +161,12 @@ pub struct ValidatedDelivery {
     pub include_releases: Option<bool>,
     /// Whether issues and comments are included.
     pub include_issues: Option<bool>,
-    /// Whether an off-host copy is required.
-    pub offsite_required: Option<bool>,
     /// Identifier correlating this delivery with its origin request.
     pub correlation_id: String,
     /// Monotonic per-target revision.
     pub policy_revision: Option<u64>,
+    /// Where the repository is and how often it is fetched.
+    pub repository: RepositoryFacts,
 }
 
 /// Validates a delivered desired-state record against the input contract.
@@ -90,7 +177,7 @@ pub struct ValidatedDelivery {
 /// # Errors
 ///
 /// Returns [`VaultError::InvalidDelivery`] naming the first rejected field, in contract order:
-/// `preservation_level`, then `policy_revision`, then `correlation_id`.
+/// `preservation_level`, then `policy_revision`, then `correlation_id`, then `repository_source`.
 ///
 /// The optional inclusion flags pass through unresolved; resolving their defaults is a concern
 /// of the stage that consumes the validated record, not of validity itself.
@@ -119,15 +206,26 @@ pub fn validate_delivery(delivery: &DesiredStateDelivery) -> Result<ValidatedDel
         });
     }
 
+    if delivery
+        .repository
+        .source
+        .as_ref()
+        .is_some_and(|source| !source.is_valid())
+    {
+        return Err(VaultError::InvalidDelivery {
+            field: "repository_source",
+        });
+    }
+
     Ok(ValidatedDelivery {
         preservation_level: delivery.preservation_level.clone(),
         pinned: delivery.pinned,
         include_wiki: delivery.include_wiki,
         include_releases: delivery.include_releases,
         include_issues: delivery.include_issues,
-        offsite_required: delivery.offsite_required,
         correlation_id: delivery.correlation_id.clone(),
         policy_revision: delivery.policy_revision,
+        repository: delivery.repository.clone(),
     })
 }
 
@@ -142,10 +240,45 @@ mod tests {
             include_wiki: Some(false),
             include_releases: Some(true),
             include_issues: Some(true),
-            offsite_required: Some(true),
             correlation_id: "corr-1".to_owned(),
             policy_revision: Some(7),
+            repository: RepositoryFacts::default(),
         }
+    }
+
+    fn source(owner: &str, name: &str) -> RepositorySource {
+        RepositorySource {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_repository_name_cannot_change_the_address() {
+        for (owner, name, accepted) in [
+            ("po4yka", "ratatoskr-vault", true),
+            ("po4yka", ".github", true),
+            ("po4yka", "a.b_c-1", true),
+            ("po4yka", "..", false),
+            ("po4yka", "", false),
+            ("po4yka", "a/b", false),
+            ("po4yka", "a?b", false),
+            ("user@evil.example", "a", false),
+            ("..", "a", false),
+            ("-o", "a", false),
+        ] {
+            let mut delivery = valid_delivery();
+            delivery.repository.source = Some(source(owner, name));
+            assert_eq!(
+                validate_delivery(&delivery).is_ok(),
+                accepted,
+                "{owner}/{name}"
+            );
+        }
+        assert_eq!(
+            source("po4yka", "ratatoskr-vault").url("https://github.com"),
+            "https://github.com/po4yka/ratatoskr-vault.git"
+        );
     }
 
     #[test]
