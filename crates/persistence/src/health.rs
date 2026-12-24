@@ -85,6 +85,7 @@ async fn evidence(
         verification_failure: failure("verify"),
         copy_failure: failure("copy"),
         drill_failure: failure("drill"),
+        retention_failure: failure("retention"),
         snapshot_verified,
         drill_passed,
         copy_missing,

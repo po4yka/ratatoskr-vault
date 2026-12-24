@@ -41,7 +41,8 @@ rows mean. This page lists the rules that the database itself enforces.
 - A revision row keeps the correlation id as text and names the inbox source that delivered it. It holds the owner and
   the name of the repository together or neither of them, with the characters that the contract allows.
 - `degraded_reason` is a failure class and exists only while the target is `degraded`.
-- `target_work` has one row for each target and task, `mirror`, `verify`, `copy` or `drill`: when it is due, who holds
+- `target_work` has one row for each target and task, `mirror`, `verify`, `copy`, `drill` or
+  `retention`: when it is due, who holds
   the lease until when, and the failures in a row with their class and the time of the first one.
 - `target_users` holds personal data and only the current users of a target.
 

@@ -38,6 +38,7 @@ sha2.workspace                     = true
 async-nats.workspace               = true
 secrecy.workspace                  = true
 futures-util.workspace             = true
+nix.workspace                      = true
 nkeys                              = { workspace = true, optional = true }
 
 [dev-dependencies]

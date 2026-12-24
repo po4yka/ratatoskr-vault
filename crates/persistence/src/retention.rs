@@ -1,11 +1,12 @@
 //! Durable retention pins, deletion plans, stages, and audit queries.
 
 mod evaluation;
+mod schedule;
 mod stages;
 
 use ratatoskr_vault_core::delivery::ValidatedDelivery;
 use ratatoskr_vault_core::error::VaultError;
-use ratatoskr_vault_core::retention::{DEFAULT_RETENTION_POLICY, PinSource};
+use ratatoskr_vault_core::retention::{PinSource, TARGET_GRACE_SECONDS};
 use ratatoskr_vault_core::target_state::TargetStatus;
 use uuid::Uuid;
 
@@ -15,6 +16,7 @@ pub use self::evaluation::{
     RetentionCandidateClassification, RetentionCandidateEvidence, RetentionEvaluationMode,
     RetentionEvaluationOutcome, RetentionEvaluationRequest,
 };
+pub use self::schedule::RetentionPass;
 pub use self::stages::{DeletionStageKind, StageClaimOutcome, StageClaimRequest};
 
 /// Stable cursor for finite retention-audit pagination.
@@ -60,10 +62,6 @@ pub struct DeletionPlanRequest {
     pub tombstone_id: Option<Uuid>,
     /// Whether policy rather than a direct operator created the plan.
     pub automatic: bool,
-    /// Snapshot tombstone time as UTC Unix seconds.
-    pub tombstoned_at_epoch_seconds: u64,
-    /// Immutable earliest execution time as UTC Unix seconds.
-    pub not_before_epoch_seconds: u64,
     /// Finite estimated physical bytes.
     pub estimated_bytes: u64,
     /// Correlation identity for the decision.
@@ -245,6 +243,9 @@ impl Database {
 
     /// Attempts to create an automatic deletion plan.
     ///
+    /// The plan starts now, and its deadline is the grace of the policy that the evaluation used, or
+    /// the deadline of the tombstone when that is later.
+    ///
     /// # Errors
     ///
     /// Returns invalid delivery for inconsistent identities/deadlines and storage failure when the
@@ -253,7 +254,10 @@ impl Database {
         &self,
         request: DeletionPlanRequest,
     ) -> Result<DeletionPlanOutcome, VaultError> {
-        let validated = validate_deletion_plan_request(request)?;
+        let estimated_bytes =
+            i64::try_from(request.estimated_bytes).map_err(|_| VaultError::InvalidDelivery {
+                field: "estimated_bytes",
+            })?;
         let mut transaction = self.pool().begin().await.map_err(storage_failure)?;
         lock_deletion_snapshot(&mut transaction, request).await?;
         if request.automatic && snapshot_is_pinned(&mut transaction, request.snapshot_id).await? {
@@ -277,7 +281,7 @@ impl Database {
 
         let plan_id = Uuid::now_v7();
         let reason = deletion_plan_reason(request);
-        insert_deletion_plan(&mut transaction, plan_id, request, validated, reason).await?;
+        insert_deletion_plan(&mut transaction, plan_id, request, estimated_bytes, reason).await?;
         append_audit(
             &mut transaction,
             AuditEntry {
@@ -399,11 +403,10 @@ async fn create_target_tombstone(
     policy_revision: i64,
     correlation_id: Uuid,
 ) -> Result<(), VaultError> {
-    let grace_seconds = i64::try_from(DEFAULT_RETENTION_POLICY.grace_seconds).map_err(|_| {
-        VaultError::InvalidDelivery {
+    let grace_seconds =
+        i64::try_from(TARGET_GRACE_SECONDS).map_err(|_| VaultError::InvalidDelivery {
             field: "retention_grace",
-        }
-    })?;
+        })?;
     let tombstone_id: Option<Uuid> = sqlx::query_scalar(
         "insert into git_vault.tombstones
              (tombstone_id, target_id, governing_policy_revision, reason, was_pinned,
@@ -506,34 +509,6 @@ async fn cancel_target_tombstone(
     .await
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ValidatedDeletionPlan {
-    tombstoned_at: i64,
-    not_before: i64,
-    estimated_bytes: i64,
-}
-
-fn validate_deletion_plan_request(
-    request: DeletionPlanRequest,
-) -> Result<ValidatedDeletionPlan, VaultError> {
-    let tombstoned_at = checked_epoch(request.tombstoned_at_epoch_seconds)?;
-    let not_before = checked_epoch(request.not_before_epoch_seconds)?;
-    let estimated_bytes =
-        i64::try_from(request.estimated_bytes).map_err(|_| VaultError::InvalidDelivery {
-            field: "estimated_bytes",
-        })?;
-    if not_before <= tombstoned_at {
-        return Err(VaultError::InvalidDelivery {
-            field: "deletion_not_before",
-        });
-    }
-    Ok(ValidatedDeletionPlan {
-        tombstoned_at,
-        not_before,
-        estimated_bytes,
-    })
-}
-
 async fn lock_deletion_snapshot(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: DeletionPlanRequest,
@@ -589,14 +564,23 @@ async fn insert_deletion_plan(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     plan_id: Uuid,
     request: DeletionPlanRequest,
-    validated: ValidatedDeletionPlan,
+    estimated_bytes: i64,
     reason: &str,
 ) -> Result<(), VaultError> {
-    sqlx::query(
+    let result = sqlx::query(
         "insert into git_vault.deletion_plans
              (plan_id, evaluation_id, target_id, snapshot_id, tombstone_id, reason,
               automatic, tombstoned_at, not_before, estimated_bytes, correlation_id)
-         values ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8), to_timestamp($9), $10, $11)",
+         select $1, evaluation.evaluation_id, $3, $4, $5, $6, $7, now(),
+                greatest(now() + policy.grace_seconds * interval '1 second',
+                         tombstone.not_before),
+                $8, $9
+         from git_vault.retention_evaluations evaluation
+         join git_vault.retention_policies policy using (policy_id)
+         left join git_vault.tombstones tombstone
+             on tombstone.tombstone_id = $5 and tombstone.target_id = $3
+         where evaluation.evaluation_id = $2 and evaluation.target_id = $3
+           and ($5 is null or tombstone.tombstone_id is not null)",
     )
     .bind(plan_id)
     .bind(request.evaluation_id)
@@ -605,14 +589,18 @@ async fn insert_deletion_plan(
     .bind(request.tombstone_id)
     .bind(reason)
     .bind(request.automatic)
-    .bind(validated.tombstoned_at)
-    .bind(validated.not_before)
-    .bind(validated.estimated_bytes)
+    .bind(estimated_bytes)
     .bind(request.correlation_id)
     .execute(&mut **transaction)
     .await
-    .map(|_| ())
-    .map_err(storage_failure)
+    .map_err(storage_failure)?;
+    if result.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(VaultError::InvalidDelivery {
+            field: "deletion_evaluation",
+        })
+    }
 }
 
 pub(crate) struct AuditEntry<'a> {

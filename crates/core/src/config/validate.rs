@@ -74,6 +74,7 @@ pub(crate) fn validate(config: &VaultConfig) -> Vec<Violation> {
     found.extend(mirror_violations(config));
     found.extend(git_violations(config));
     found.extend(snapshot_violations(config));
+    found.extend(retention_violations(config));
     found.extend(lfs_violations(config));
     found.extend(verification_violations(config));
     found.extend(replica_violations(config));
@@ -411,6 +412,36 @@ fn git_violations(config: &VaultConfig) -> Vec<Violation> {
             key: "git.github_token",
             env_var: "RATATOSKR__GIT__GITHUB_TOKEN",
             rule: "must be a token without spaces or control characters; leave it out to have none",
+        });
+    }
+    found
+}
+
+/// The bounds of `git_vault.retention_policies`: ten years at most, and never no snapshot or no
+/// grace.
+fn retention_violations(config: &VaultConfig) -> Vec<Violation> {
+    const LONGEST: u64 = 315_360_000;
+    let mut found = Vec::new();
+    let retention = &config.retention;
+    if !(1..=1_000_000).contains(&retention.keep_last_restorable) {
+        found.push(Violation {
+            key: "retention.keep_last_restorable",
+            env_var: "RATATOSKR__RETENTION__KEEP_LAST_RESTORABLE",
+            rule: "must be 1..=1000000: the last restorable snapshot always stays",
+        });
+    }
+    if retention.minimum_age_seconds > LONGEST {
+        found.push(Violation {
+            key: "retention.minimum_age_seconds",
+            env_var: "RATATOSKR__RETENTION__MINIMUM_AGE_SECONDS",
+            rule: "must be 0..=315360000, at most ten years",
+        });
+    }
+    if !(1..=LONGEST).contains(&retention.grace_seconds) {
+        found.push(Violation {
+            key: "retention.grace_seconds",
+            env_var: "RATATOSKR__RETENTION__GRACE_SECONDS",
+            rule: "must be 1..=315360000, one second to ten years",
         });
     }
     found

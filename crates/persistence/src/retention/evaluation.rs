@@ -1,7 +1,7 @@
 //! Immutable policy-engine evaluations and ordered candidate evidence.
 
 use ratatoskr_vault_core::error::VaultError;
-use ratatoskr_vault_core::retention::{PinSource, RetentionPolicy};
+use ratatoskr_vault_core::retention::{DecisionReason, PinSource, RetentionPolicy};
 use uuid::Uuid;
 
 use crate::Database;
@@ -40,6 +40,12 @@ pub enum RetentionCandidateClassification {
     ProtectedAgeFloor,
     /// The snapshot is within the per-mirror keep-N window.
     ProtectedKeepLastRestorable,
+    /// The last check of the snapshot did not pass.
+    ProtectedUnverified,
+    /// The snapshot is the newest one that passed its check.
+    ProtectedNewest,
+    /// The snapshot is the newest one that an off-host copy target holds.
+    ProtectedLastCopy,
     /// A durable deletion intent exists but its grace deadline is still active.
     GraceActive,
 }
@@ -112,14 +118,31 @@ impl RetentionEvaluationOutcome {
     }
 }
 
+impl From<DecisionReason> for RetentionCandidateClassification {
+    fn from(reason: DecisionReason) -> Self {
+        match reason {
+            DecisionReason::EligibleOrdinary => Self::EligibleOrdinary,
+            DecisionReason::ProtectedAgeFloor => Self::ProtectedAgeFloor,
+            DecisionReason::ProtectedKeepLastRestorable => Self::ProtectedKeepLastRestorable,
+            DecisionReason::ProtectedPinned => Self::ProtectedPinned,
+            DecisionReason::ProtectedUnverified => Self::ProtectedUnverified,
+            DecisionReason::ProtectedNewest => Self::ProtectedNewest,
+            DecisionReason::ProtectedLastCopy => Self::ProtectedLastCopy,
+        }
+    }
+}
+
 impl RetentionCandidateClassification {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::EligibleOrdinary => "eligible_ordinary",
             Self::EligibleInactiveTarget => "eligible_inactive_target",
             Self::ProtectedPinned => "protected_pinned",
             Self::ProtectedAgeFloor => "protected_age_floor",
             Self::ProtectedKeepLastRestorable => "protected_keep_last_restorable",
+            Self::ProtectedUnverified => "protected_unverified",
+            Self::ProtectedNewest => "protected_newest",
+            Self::ProtectedLastCopy => "protected_last_copy",
             Self::GraceActive => "grace_active",
         }
     }
@@ -130,6 +153,9 @@ impl RetentionCandidateClassification {
             Self::ProtectedPinned
             | Self::ProtectedAgeFloor
             | Self::ProtectedKeepLastRestorable
+            | Self::ProtectedUnverified
+            | Self::ProtectedNewest
+            | Self::ProtectedLastCopy
             | Self::GraceActive => "protected",
         }
     }

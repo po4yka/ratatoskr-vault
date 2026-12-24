@@ -53,7 +53,7 @@ pub use crate::restore_verification::{
 pub use crate::retention::{
     DeletionPlanOutcome, DeletionPlanRequest, DeletionStageKind, RetentionAuditCursor,
     RetentionAuditRecord, RetentionCandidateClassification, RetentionCandidateEvidence,
-    RetentionEvaluationMode, RetentionEvaluationOutcome, RetentionEvaluationRequest,
+    RetentionEvaluationMode, RetentionEvaluationOutcome, RetentionEvaluationRequest, RetentionPass,
     StageClaimOutcome, StageClaimRequest,
 };
 pub use crate::retention_execution::{

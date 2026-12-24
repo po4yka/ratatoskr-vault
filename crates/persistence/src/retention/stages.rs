@@ -252,6 +252,16 @@ async fn advance_plan_for_stage(
                 .execute(&mut **transaction)
                 .await
                 .map_err(storage_failure)?;
+                // From here on bytes can be missing, so no check, drill or copy may use it.
+                sqlx::query(
+                    "update git_vault.snapshots set status = 'expired'
+                     where snapshot_id = (select snapshot_id from git_vault.deletion_plans
+                                          where plan_id = $1)",
+                )
+                .bind(request.plan_id)
+                .execute(&mut **transaction)
+                .await
+                .map_err(storage_failure)?;
             }
             "local_deleting"
         }
@@ -268,11 +278,19 @@ async fn advance_plan_for_stage(
     }
 }
 
+/// Whether the bytes must stay: another snapshot refers to them, or they are a manifest of a mirror
+/// that has another snapshot. Every later manifest names the one before it, so a check of the chain
+/// reads them all.
 async fn identity_is_shared(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     snapshot_id: Uuid,
     request: &StageClaimRequest,
 ) -> Result<bool, VaultError> {
+    if request.kind != DeletionStageKind::MirrorLocal
+        && manifest_is_needed(transaction, snapshot_id, request.artifact_id).await?
+    {
+        return Ok(true);
+    }
     match request.kind {
         DeletionStageKind::Local => {
             let artifact_id = request.artifact_id.ok_or(VaultError::InvalidDelivery {
@@ -596,4 +614,26 @@ async fn stage_identity(
             ))
         }
     }
+}
+
+async fn manifest_is_needed(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    snapshot_id: Uuid,
+    artifact_id: Option<Uuid>,
+) -> Result<bool, VaultError> {
+    sqlx::query_scalar(
+        "select exists(
+             select 1 from git_vault.snapshot_artifacts manifest
+             join git_vault.snapshots selected using (snapshot_id)
+             join git_vault.snapshots other using (mirror_id)
+             where manifest.artifact_id = $1 and manifest.snapshot_id = $2
+               and manifest.kind = 'manifest'
+               and other.snapshot_id <> $2 and other.status <> 'deleted'
+         )",
+    )
+    .bind(artifact_id)
+    .bind(snapshot_id)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(storage_failure)
 }

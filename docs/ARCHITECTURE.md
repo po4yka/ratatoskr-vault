@@ -530,7 +530,8 @@ The optional `restore-verifier` tool can run without the main Vault service, usi
 - last restore verification.
 
 The implemented default keeps three newest restorable snapshots per mirror, protects snapshots
-younger than 30 days, and fixes a 30-day grace deadline when a deletion plan is created. Selection
+younger than one day, and fixes a grace deadline of seven days when a deletion plan is created. A target
+that left the policy has 30 days. Selection
 orders equal timestamps by snapshot UUID. Active `operator` and `user` snapshot pins take
 precedence over every automatic mode. Under quota pressure, Vault considers only grace-complete
 plans: ordinary policy-due snapshots, then inactive-target snapshots, otherwise allocation refusal.

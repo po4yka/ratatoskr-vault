@@ -510,6 +510,9 @@ fn unusable_git_and_snapshot_settings_are_refused_by_name() {
         ("snapshots.root", "/srv/vault/inside"),
         ("snapshots.max_bundle_bytes", "0"),
         ("snapshots.global_max_bytes", "1023"),
+        ("retention.keep_last_restorable", "0"),
+        ("retention.minimum_age_seconds", "315360001"),
+        ("retention.grace_seconds", "0"),
     ] {
         let report = storage_config(change)
             .expect_err("the change must be refused")

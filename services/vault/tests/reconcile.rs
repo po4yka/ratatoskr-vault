@@ -167,7 +167,7 @@ async fn run_cycle_twice_is_fully_idempotent() {
         pending: vec![message],
     };
     let planned = work_rows(&fixture).await;
-    assert_eq!(planned, 4, "one row for each task");
+    assert_eq!(planned, 5, "one row for each task");
     run_cycle(&fixture.database, &mut replay)
         .await
         .expect("a redelivered message must be absorbed silently");

@@ -45,6 +45,8 @@ Without the `MIRROR__` section there is no mirror lifecycle.
 
 - `MIRROR__ROOT` and `MIRROR__WORK_ROOT` are absolute and different.
 - `MIRROR__PER_MIRROR_MAX_BYTES` and `MIRROR__GLOBAL_MAX_BYTES` are positive.
+- `MIRROR__MIN_FREE_BYTES` is the space that Vault leaves free on its disk, by default 21474836480 (20 GiB). The
+  [worker](worker.md) says what it refuses. 0 switches the reserve off.
 - `MIRROR__MAX_CONCURRENT_OPERATIONS` is 4, and no other value is accepted.
 
 ## Git
@@ -62,9 +64,18 @@ The `SNAPSHOTS__` section needs the mirror section.
 - `SNAPSHOTS__MAX_BUNDLE_BYTES` is positive: the largest file of a snapshot.
 - `SNAPSHOTS__GLOBAL_MAX_BYTES` is at least that large: the space of all snapshots.
 
+## Retention
+
+The [retention rules](retention-deletion.md) say what these windows do and how much space they cost.
+
+- `RETENTION__KEEP_LAST_RESTORABLE` is 1 to 1000000, by default 3.
+- `RETENTION__MINIMUM_AGE_SECONDS` is 0 to 315360000, by default 86400 (1 day).
+- `RETENTION__GRACE_SECONDS` is 1 to 315360000, by default 604800 (7 days). A plan keeps the grace that it started with.
+
 ## Disk space
 
-- Vault keeps its own budgets and does not look at the free space of the disk. The operator must keep the sum of
+- Vault keeps its own budgets, and refuses new work when less than `MIRROR__MIN_FREE_BYTES` would stay free. That is the
+  last line, because no backup is made then. The operator must keep the sum of
   `MIRROR__GLOBAL_MAX_BYTES`, `SNAPSHOTS__GLOBAL_MAX_BYTES` and `VERIFICATION__SCRATCH_BYTE_BUDGET` below the size of the
   disk, with room for everything else on it. No start check compares them.
 - `.env.example` has 100 GiB, 160 GiB and 20 GiB, which leaves about 165 GB of a 466 GB disk. A new bundle is on the disk

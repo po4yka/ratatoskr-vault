@@ -142,11 +142,20 @@ impl Worker {
         };
         // A smaller reservation lets a small repository in when little is left. The transfer stops
         // at it, so the budget holds either way.
+        let disk = self
+            .free_disk(&[&self.settings.mirror.root, &self.settings.mirror.work_root])?
+            .saturating_sub(stage);
+        let running = committed.saturating_sub(stored);
         let wanted = expected
             .min(room(stored))
+            .min(disk)
             .max(LEAST_RESERVATION)
             .min(git_most);
-        if wanted > room(committed) && wanted <= room(stored) {
+        if wanted > disk {
+            return Err(FailureClass::DiskFull.into());
+        }
+        let must_wait = wanted > room(committed) && wanted <= room(stored);
+        if must_wait || wanted > disk.saturating_sub(running) {
             return Err(JobFailure::Wait);
         }
         Ok(wanted)
@@ -195,6 +204,7 @@ impl Worker {
         let _share = self
             .new_snapshots
             .take(mirror_bytes, room.saturating_sub(stored))?;
+        let _disk = self.take_snapshot_disk(mirror_bytes)?;
         database
             .set_target_status(target_id, TargetStatus::Snapshotting, None)
             .await?;
