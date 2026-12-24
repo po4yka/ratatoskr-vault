@@ -136,9 +136,7 @@ impl RunOutcome {
             "error: 403",
         ]) {
             RemoteFailure::AuthenticationRequired
-        } else if text.contains("cannot lock ref")
-            && says(&["; cannot create 'refs/", "old, conflicting branches"])
-        {
+        } else if says(&["; cannot create 'refs/", "old, conflicting branches"]) {
             RemoteFailure::RefsBlocked
         } else {
             RemoteFailure::Unavailable
@@ -186,6 +184,11 @@ mod tests {
             ),
             (
                 "error: cannot lock ref 'refs/heads/a/b': 'refs/heads/a' exists; cannot create 'refs/heads/a/b'\n ! [new branch]      a/b        -> a/b  (unable to update local ref)",
+                RemoteFailure::RefsBlocked,
+            ),
+            // Git 2.56 updates all refs in one batch and says it in other words.
+            (
+                "error: some local refs could not be updated; try running\n 'git remote prune https://github.com/a/b.git' to remove any old, conflicting branches\n ! [new branch]      a/b        -> a/b  (unable to update local ref)",
                 RemoteFailure::RefsBlocked,
             ),
             (
