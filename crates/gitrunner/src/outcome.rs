@@ -123,7 +123,7 @@ impl RunOutcome {
             "does not appear to be a git repository",
             "error: 404",
             "' not found",
-            "does not exist",
+            "' does not exist",
         ]) {
             RemoteFailure::NotFound
         } else if says(&[
@@ -194,6 +194,19 @@ mod tests {
             (
                 "error: cannot lock ref 'refs/heads/a': Unable to create '/m.git/refs/heads/a.lock': File exists.",
                 RemoteFailure::Unavailable,
+            ),
+            // Both texts are new in Git 2.56. The second is about one ref and not the repository.
+            (
+                "fatal: rate limited by 'https://github.com/a/b.git/', please try again in 60 seconds",
+                RemoteFailure::RateLimited,
+            ),
+            (
+                "error: fetching ref refs/heads/a failed: reference does not exist",
+                RemoteFailure::Unavailable,
+            ),
+            (
+                "fatal: repository '/srv/a.git' does not exist",
+                RemoteFailure::NotFound,
             ),
             (
                 "fatal: write error: No space left on device",
