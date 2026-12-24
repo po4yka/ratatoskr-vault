@@ -80,6 +80,7 @@ async fn ready(State(state): State<Arc<AdminState>>) -> (StatusCode, Json<Readin
 
 /// Prometheus pull. One axum route calling the renderer: no second HTTP server, no push gateway.
 async fn metrics(State(state): State<Arc<AdminState>>) -> impl IntoResponse {
+    state.runtime.publish_readiness();
     (
         [(header::CONTENT_TYPE, PROMETHEUS_CONTENT_TYPE)],
         (state.render_metrics)(),

@@ -10,13 +10,15 @@ The order is fixed:
 1. Load and validate the configuration.
 2. Install telemetry.
 3. Build the routes. With a database, connect to it and apply the schema. With a bus, start the
-   [backup policy lane](backup-policy-lane.md).
+   [backup policy lane](backup-policy-lane.md) in the background.
 4. Probe the database once and bind the admin listener.
 5. Mark the startup as complete.
 
 - The process binds no public listener. The admin listener is the only one.
 - It warns at startup when `RATATOSKR__ADMIN__BIND` is not loopback, and when no OTLP endpoint is set.
 - An unreachable database stops the start, and the process never reports readiness.
+- A bus that is down does not stop the start. The process serves its endpoints, is not ready, and tries the
+  connection again after 1, 2, 4 seconds and so on, up to 30 seconds.
 - The binary runs the admin endpoints and the policy lane. The mirror, collector, snapshot, replication,
   verification and retention workflows are library code, and nothing schedules them yet.
 
@@ -25,22 +27,46 @@ The order is fixed:
 | Code | Reason |
 | --- | --- |
 | 0 | A clean stop after SIGTERM or SIGINT, or a valid `check-config` |
-| 1 | Telemetry does not start, the database or the policy lane cannot start, a listener does not bind, or a background task ends before a signal |
+| 1 | Telemetry does not start, the database cannot be reached or prepared, or a listener does not bind |
 | 78 | The configuration is invalid. A report without values goes to stderr and no listener is bound |
 
 `ratatoskr-vault check-config` loads and validates the environment and prints the effective configuration to
 stderr with every secret redacted, or the failure report. It binds nothing.
 
+## Background work
+
+The connection to the bus, the outbox relay and the consumer come from the crate `ratatoskr-service-runtime`
+of `ratatoskr-contracts`. Its spec describes their rules.
+
+- Each part is a component of the [readiness](operator-health.md) answer.
+- A part that fails, returns or panics is logged and starts again after 1 to 30 seconds. Until then its
+  component is down. The process does not exit, and the other parts go on.
+- After a lost connection the client connects again by itself, and the parts start again on it.
+
 ## Stop
 
 On SIGTERM or SIGINT:
 
-1. Readiness fails at once. Liveness still answers 200.
+1. Readiness fails at once. Liveness still answers 200. The background work takes nothing new and finishes
+   its current message.
 2. The listeners stay open and still accept requests for `RATATOSKR__SHUTDOWN__DRAIN_SECONDS`.
 3. The listeners close, and requests in flight get up to `RATATOSKR__SHUTDOWN__GRACE_SECONDS`. After that the
    process logs a warning and goes on.
-4. The background tasks stop, then the database pool closes, telemetry is flushed, and the process exits 0.
+4. The process waits for the background work. What still runs when the sum of the two times has passed since
+   the signal is aborted, and its message is delivered again later.
+5. The database pool closes, telemetry is flushed, and the process exits 0.
 
-A second signal skips the two waits.
+A second signal skips the waits.
 
-Tests: `services/vault/tests/boot.rs`, `crates/http/tests/supervision.rs`.
+## Unit
+
+`deploy/systemd/ratatoskr-vault.service` runs `/usr/local/bin/ratatoskr-vault` as the user `ratatoskr-vault`,
+which `deploy/sysusers.d/ratatoskr-vault.conf` declares.
+
+- It reads `/etc/ratatoskr/vault.conf` and runs `check-config` before each start.
+- It may write only the three data roots that `.env.example` names, and its log.
+- It gives the process 130 seconds to stop, more than any valid configuration needs.
+- The memory, CPU and task limits include the Git processes. They are starting values, not measurements.
+
+Tests: `services/vault/tests/boot.rs`, `services/vault/tests/policy_bus_process.rs`,
+`services/vault/tests/unit_file.rs`.

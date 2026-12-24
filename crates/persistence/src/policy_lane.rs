@@ -2,11 +2,11 @@
 //! ledger that answers "what was the last applied policy version" and "did I already decide this
 //! command" (XR-021 CONTRACTS.md section S09).
 
+use ratatoskr_service_runtime::OutboxMessage;
 use ratatoskr_vault_core::error::VaultError;
 use uuid::Uuid;
 
-use crate::outbox_relay::ACKNOWLEDGEMENT_EVENT_TYPE;
-use crate::{Database, classify_status_update_failure};
+use crate::{ACKNOWLEDGEMENT_SUBJECT, Database, classify_status_update_failure};
 
 /// What Vault decided about one policy command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,18 +194,15 @@ impl Database {
             return Ok(RecordedDecision::AlreadyRecorded);
         }
 
-        sqlx::query(
-            "insert into git_vault.outbox
-                 (event_id, event_type, aggregate_type, aggregate_id, payload, created_at)
-             values ($1, $2, 'backup_policy', $3, $4, now())",
-        )
-        .bind(record.acknowledgement_id)
-        .bind(ACKNOWLEDGEMENT_EVENT_TYPE)
-        .bind(format!("backup_policy:{}", record.policy_version))
-        .bind(record.acknowledgement)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| classify_status_update_failure(&error))?;
+        let answer = OutboxMessage::new(
+            record.acknowledgement_id,
+            ACKNOWLEDGEMENT_SUBJECT,
+            record.acknowledgement.clone(),
+        );
+        self.outbox()
+            .enqueue(&mut tx, &answer)
+            .await
+            .map_err(|error| classify_status_update_failure(&error))?;
 
         sqlx::query(
             "insert into git_vault.backup_policy_commands

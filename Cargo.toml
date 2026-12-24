@@ -32,6 +32,7 @@ ratatoskr-vault-http        = { version = "0.1.0", path = "crates/http" }
 # XR-021 CONTRACTS.md section S00 (contracts pin).
 ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
+ratatoskr-service-runtime  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 
 # ---- process confinement ----
@@ -52,6 +53,8 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 # ---- async runtime and HTTP ----
 tokio      = { version = "1.55", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
 axum       = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "tracing"] }
+# `CancellationToken` only: the stop signal that the supervised tasks of the runtime crate take.
+tokio-util = "0.7.20"
 http       = "1.6"
 
 # ---- message bus ----

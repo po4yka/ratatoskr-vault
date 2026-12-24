@@ -173,73 +173,71 @@ async fn every_response_including_the_unknown_path_sets_no_store() {
     }
 }
 
-/// A configured-but-lost bus is a named failed check and the process is not ready: the policy
-/// lane cannot do its work, and a ready process must not claim otherwise.
+/// A supervised component is a check from its registration on. It fails readiness with its own
+/// fixed reason until it works, and again when it stops working. The checks stay sorted by name.
 #[tokio::test]
-async fn a_down_bus_is_a_failed_named_check_and_not_ready() {
+async fn a_component_that_is_down_is_a_failed_named_check_and_not_ready() {
     let state = Arc::new(RuntimeState::new());
     state.mark_startup_complete();
+    state.set_database_reachable(true);
     let mut router = router_over(Arc::clone(&state));
-
     let (status, body, _) = get(&mut router, "/health/ready").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        !body.contains("\"bus\""),
-        "no bus is configured, so no bus check may appear: {body}"
+    assert!(!body.contains("\"bus\""), "no bus is configured: {body}");
+
+    let outbox = state.components().component("outbox");
+    let bus = state.components().component("bus");
+    bus.ready();
+    let (status, body, _) = get(&mut router, "/health/ready").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body,
+        "{\"state\":\"not_ready\",\"checks\":[\
+         {\"name\":\"bus\",\"state\":\"pass\"},\
+         {\"name\":\"database\",\"state\":\"pass\"},\
+         {\"name\":\"drain\",\"state\":\"pass\"},\
+         {\"name\":\"outbox\",\"state\":\"fail\",\"reason\":\"starting\"},\
+         {\"name\":\"startup\",\"state\":\"pass\"}]}"
     );
 
-    state.set_bus_connected(true);
+    outbox.ready();
+    assert_eq!(get(&mut router, "/health/ready").await.0, StatusCode::OK);
+    bus.down("disconnected");
     let (status, body, _) = get(&mut router, "/health/ready").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body.contains("\"bus\""),
-        "a connected bus is reported as a passing check: {body}"
-    );
-
-    state.set_bus_connected(false);
-    let (status, body, _) = get(&mut router, "/health/ready").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(
-        body.contains("\"bus\""),
-        "the bus check must be present: {body}"
-    );
-    assert!(
-        body.contains("dependency_unavailable"),
-        "the closed-vocabulary reason must name the dependency: {body}"
-    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("\"reason\":\"disconnected\""), "{body}");
 }
 
-/// A relay that cannot publish is a failed `bus_publish` check beside a passing `bus` check, with
-/// its own closed reason, and the check is absent until the relay reports (R2-03).
-#[tokio::test]
-async fn a_failing_publisher_is_a_named_check_beside_a_connected_bus() {
-    let state = Arc::new(RuntimeState::new());
-    state.mark_startup_complete();
-    state.set_bus_connected(true);
-    let mut router = router_over(Arc::clone(&state));
-
-    let (status, body, _) = get(&mut router, "/health/ready").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        !body.contains("bus_publish"),
-        "the relay has not reported, so no publisher check may appear: {body}"
-    );
-
-    state.set_bus_publish_healthy(false);
-    let (status, body, _) = get(&mut router, "/health/ready").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(
-        body.contains("\"name\":\"bus_publish\",\"state\":\"fail\",\"reason\":\"publish_failing\""),
-        "{body}"
-    );
-    assert!(
-        body.contains("\"name\":\"bus\",\"state\":\"pass\""),
-        "a connected bus still passes: {body}"
-    );
-
-    state.set_bus_publish_healthy(true);
-    let (status, body, _) = get(&mut router, "/health/ready").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+/// A component changes its state without telling the gauge, so the scrape reads it again.
+#[test]
+fn a_scrape_shows_the_readiness_of_the_components() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            let state = Arc::new(RuntimeState::new());
+            let mut router = admin_router(Arc::clone(&state), move || handle.render());
+            let bus = state.components().component("bus");
+            bus.ready();
+            state.mark_startup_complete();
+            assert!(
+                get(&mut router, "/metrics")
+                    .await
+                    .1
+                    .contains("vault_readiness 1")
+            );
+            bus.down("disconnected");
+            assert!(
+                get(&mut router, "/metrics")
+                    .await
+                    .1
+                    .contains("vault_readiness 0")
+            );
+        });
+    });
 }
 
 /// Readiness is the conjunction of its checks: a started process whose database stopped

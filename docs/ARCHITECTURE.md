@@ -116,6 +116,7 @@ git_vault.replication_attempts
 git_vault.replica_placements
 git_vault.deletion_stage_attempts
 git_vault.collector_runs
+git_vault.events
 git_vault.outbox
 git_vault.backup_policy_commands
 git_vault.inbox
@@ -497,8 +498,8 @@ actual source target, and `replica_required` never falls back locally.
 
 The scheduler reads only successful terminal evidence, orders absent/oldest success first, and
 admits a finite configured sample subject to aggregate scratch bytes and concurrency. Capacity and
-byte deferrals remain visible and due. Failed verification and restore reports atomically enqueue
-versioned Vault outbox facts; this does not imply an event publisher or downstream alert consumer is
+byte deferrals remain visible and due. Failed verification and restore reports atomically record
+versioned facts in `git_vault.events`; this does not imply an event publisher or downstream alert consumer is
 deployed.
 
 ### 14.2. Verification levels

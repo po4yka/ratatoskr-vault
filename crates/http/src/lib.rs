@@ -16,7 +16,6 @@
 mod admin;
 mod lifecycle;
 mod shutdown;
-mod supervise;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -26,13 +25,13 @@ use axum::Router;
 use ratatoskr_vault_core::config::VaultConfig;
 use ratatoskr_vault_persistence::Database;
 use ratatoskr_vault_telemetry::identity;
+use ratatoskr_vault_telemetry::metrics::set_outbox_undeliverable;
 use tokio::net::TcpListener;
 use tracing::field::Empty;
 
 pub use crate::admin::admin_router;
-pub use crate::lifecycle::{Check, CheckName, CheckReason, CheckState, RuntimeState};
+pub use crate::lifecycle::{Check, CheckState, RuntimeState};
 pub use crate::shutdown::{Served, ShutdownOutcome, drain_and_close, serve};
-pub use crate::supervise::{StopReason, wait_for_stop};
 
 /// How often the database prober asks whether the dependency is still there.
 ///
@@ -68,9 +67,10 @@ pub struct Serving {
     /// The pool, when this deployment has one. `run` probes it for readiness and closes it after
     /// the grace window, so a binary does not have to remember to.
     pub database: Option<Database>,
-    /// Background work that must stop when the process does. Aborted after the listeners close,
-    /// never before.
-    pub tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The supervised background work. It ends by itself after [`RuntimeState::stop`] is
+    /// cancelled, within the drain and the grace window. A task that fails restarts and withdraws
+    /// readiness; it never ends the process.
+    pub background: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// The whole process lifecycle. The binary's `main` is this call and nothing else.
@@ -85,8 +85,8 @@ pub struct Serving {
 ///    non-fatal warnings.
 /// 4. Build the routes; bind the admin listener. On failure log at ERROR and exit 1.
 /// 5. [`RuntimeState::mark_startup_complete`] — readiness flips to 200.
-/// 6. Serve until SIGTERM or SIGINT, then [`drain_and_close`].
-/// 7. Close the pool; `TelemetryGuard::shutdown()`; exit 0.
+/// 6. Serve until SIGTERM or SIGINT, stop the supervised work, then [`drain_and_close`].
+/// 7. Wait for the supervised work within the grace window. Close the pool; `TelemetryGuard::shutdown()`; exit 0.
 pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
     let config = match ratatoskr_vault_core::config::load() {
         Ok(config) => config,
@@ -121,7 +121,7 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
     let Serving {
         routes: extra_routes,
         database,
-        tasks,
+        background,
     } = match routes.build(&config, &runtime).await {
         Ok(built) => built,
         Err(reason) => {
@@ -148,22 +148,18 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
     });
     drop(startup);
 
-    let mut tasks = tasks;
-    let stop = wait_for_stop(&mut tasks, shutdown::signal()).await;
-    if stop == StopReason::TaskExited {
-        // The lane's work has stopped, so the process says so: readiness fails through the
-        // drain, the supervisor sees a non-zero exit and restarts a process that can work.
-        tracing::error!("a background task returned before shutdown; the process is stopping");
-    }
+    shutdown::signal().await;
+    // The supervised work gets the drain window too: it stops taking new work at the signal.
+    runtime.stop().cancel();
     let outcome =
         drain_and_close(&runtime, &config.shutdown, vec![server], shutdown::signal()).await;
+    if let Some(background) = background {
+        finish_background(background, outcome.interrupted, &config.shutdown).await;
+    }
     tracing::info!(graceful = outcome.graceful(), "the process stopped");
 
     if let Some(prober) = prober {
         prober.abort();
-    }
-    for task in tasks {
-        task.abort();
     }
     if let Some(database) = database {
         // After the listener stopped accepting and the grace window closed, so an in-flight
@@ -172,10 +168,26 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
     }
 
     guard.shutdown();
-    if stop == StopReason::TaskExited {
-        return ExitCode::FAILURE;
-    }
     ExitCode::SUCCESS
+}
+
+/// Waits until the supervised work has stopped, and aborts it at a second signal or when the grace
+/// window ends. An aborted unit of work left nothing committed and starts again after a restart.
+async fn finish_background(
+    mut background: tokio::task::JoinHandle<()>,
+    interrupted: bool,
+    shutdown: &ratatoskr_vault_core::config::ShutdownConfig,
+) {
+    let grace = Duration::from_secs(shutdown.grace_seconds);
+    let finished = !interrupted
+        && tokio::select! {
+            ended = tokio::time::timeout(grace, &mut background) => ended.is_ok(),
+            () = shutdown::signal() => false,
+        };
+    if !finished {
+        background.abort();
+        tracing::warn!("background work did not finish; it was aborted");
+    }
 }
 
 /// `ratatoskr-vault check-config`: load and validate without binding anything; write the effective
@@ -241,6 +253,10 @@ async fn start_database_prober(
         loop {
             ticker.tick().await;
             runtime.set_database_reachable(database.ping().await.is_ok());
+            // An unreadable count keeps the last value; the failed probe already says why.
+            if let Ok(count) = database.undeliverable_messages().await {
+                set_outbox_undeliverable(count);
+            }
         }
     }))
 }

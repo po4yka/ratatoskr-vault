@@ -1,7 +1,7 @@
 //! The policy lane against a real `JetStream` broker and a disposable database: a valid command
 //! enrols targets and is acknowledged exactly once, a redelivery adds nothing, a stale version is
 //! rejected with the contract code, a dropped repository is withdrawn, a malformed command is
-//! terminated, and the relay publishes the acknowledgement and nothing else (XR-021
+//! terminated, and the relay publishes the acknowledgement (XR-021
 //! CONTRACTS.md sections S01, S02 and S09).
 //!
 //! Every test resets the shared broker's two streams and the Vault durable, so they run one at a
@@ -34,7 +34,7 @@ use ratatoskr_vault::test_support::{
 use ratatoskr_vault_core::config::BusConfig;
 use ratatoskr_vault_core::delivery::validate_delivery;
 use ratatoskr_vault_core::policy_feed::{POLICY_SOURCE, deliveries_for_policy};
-use ratatoskr_vault_http::{CheckName, CheckState, RuntimeState, admin_router};
+use ratatoskr_vault_http::{CheckState, RuntimeState, admin_router};
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Mutex, MutexGuard};
@@ -59,7 +59,7 @@ struct Lane {
     context: jetstream::Context,
     client: async_nats::Client,
     health: Arc<RuntimeState>,
-    tasks: Vec<JoinHandle<()>>,
+    task: JoinHandle<()>,
     _serial: MutexGuard<'static, ()>,
 }
 
@@ -78,15 +78,13 @@ impl Lane {
             url: nats_url(),
             nkey_seed_path: None,
         };
-        let tasks = policy_bus::start(fixture.database.clone(), &bus, Arc::clone(&health))
-            .await
-            .expect("the lane must start against a provisioned durable");
+        let task = policy_bus::start(fixture.database.clone(), bus, &health, PATIENCE);
         Self {
             fixture,
             context,
             client,
             health,
-            tasks,
+            task,
             _serial: serial,
         }
     }
@@ -106,9 +104,8 @@ impl Lane {
     }
 
     async fn finish(self) {
-        for task in &self.tasks {
-            task.abort();
-        }
+        self.health.stop().cancel();
+        self.task.await.expect("the lane stops when it is told to");
         self.fixture.cleanup().await.expect("cleanup");
     }
 }
@@ -131,7 +128,7 @@ async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
 /// A valid command enrols its targets, writes inbox rows under source `github-policy`, moves the
 /// last applied version and is acknowledged by exactly one event; the relay marks it published
 /// only after the broker confirmed it, the event is a complete envelope answering the command,
-/// and the other outbox facts stay unpublished.
+/// and the enrolment facts stay out of the outbox.
 #[tokio::test]
 async fn a_valid_command_enrols_targets_and_is_acknowledged_exactly_once() {
     let lane = Lane::start().await;
@@ -182,7 +179,7 @@ async fn a_valid_command_enrols_targets_and_is_acknowledged_exactly_once() {
         2
     );
     assert_eq!(
-        lane.scalar("select count(*) from git_vault.inbox where source = 'github-policy'")
+        lane.scalar("select count(*) from git_vault.inbox where consumer = 'github-policy'")
             .await,
         2
     );
@@ -191,31 +188,20 @@ async fn a_valid_command_enrols_targets_and_is_acknowledged_exactly_once() {
     eventually("the acknowledgement row is marked published", async || {
         lane.scalar(
             "select count(*) from git_vault.outbox
-             where event_type = 'vault.backup_policy.acknowledged.v1'
-               and published_at is not null",
+             where published_at is not null and stream_sequence is not null",
         )
         .await
             == 1
     })
     .await;
-    // The enrolment facts exist and are untouched: no subject or ACL entry exists for them yet.
+    // The enrolment facts are recorded beside the outbox: no subject or ACL entry exists for them.
     assert_eq!(
         lane.scalar(
-            "select count(*) from git_vault.outbox
-             where event_type = 'vault.target.state_changed.v1'
-               and published_at is null and attempt_count = 0",
+            "select count(*) from git_vault.events
+             where event_type = 'vault.target.state_changed.v1'",
         )
         .await,
         2
-    );
-    assert_eq!(
-        lane.scalar(
-            "select count(*) from git_vault.outbox
-             where event_type <> 'vault.backup_policy.acknowledged.v1'
-               and (published_at is not null or attempt_count <> 0)",
-        )
-        .await,
-        0
     );
     lane.finish().await;
 }
@@ -567,17 +553,19 @@ async fn malformed_commands_are_terminated_and_leave_no_trace() {
     lane.finish().await;
 }
 
-/// A lane that started against a verified durable reports the bus ready, and the process-level
-/// readiness is the conjunction of its checks.
+/// The connection, the relay and the consumer are three checks, and all pass on a provisioned bus.
 #[tokio::test]
 async fn a_started_lane_reports_a_connected_bus() {
     let lane = Lane::start().await;
-    let checks = lane.health.checks();
-    let bus = checks
-        .iter()
-        .find(|check| check.name == CheckName::Bus)
-        .expect("a configured bus is a named readiness check");
-    assert_eq!(bus.state, CheckState::Pass);
+    eventually("every part of the lane reports ready", async || {
+        let checks = lane.health.checks();
+        ["bus", "outbox", DURABLE].iter().all(|name| {
+            checks
+                .iter()
+                .any(|check| check.name == *name && check.state == CheckState::Pass)
+        })
+    })
+    .await;
     lane.finish().await;
 }
 
@@ -630,13 +618,10 @@ async fn make_due(fixture: &TestDatabase) {
 
 /// The highest failed-attempt count among the acknowledgement rows.
 async fn failed_attempts(fixture: &TestDatabase) -> i32 {
-    sqlx::query_scalar(
-        "select coalesce(max(attempt_count), 0) from git_vault.outbox
-         where event_type = 'vault.backup_policy.acknowledged.v1'",
-    )
-    .fetch_one(fixture.pool())
-    .await
-    .expect("the attempt count")
+    sqlx::query_scalar("select coalesce(max(attempt_count), 0) from git_vault.outbox")
+        .fetch_one(fixture.pool())
+        .await
+        .expect("the attempt count")
 }
 
 /// Drives the refused acknowledgement through its failed attempts, asserting the check still
@@ -676,7 +661,7 @@ async fn refuse_three_times(
 }
 
 /// The relay keeps running while the broker refuses its acknowledgement subject, and readiness
-/// says so: after the third failed attempt `/health/ready` answers 503 with a failed `bus_publish`
+/// says so: after the third failed attempt `/health/ready` answers 503 with a failed `outbox`
 /// check beside a passing `bus` check, and once the subject is permitted again the next clean
 /// pass makes it answer 200 (XR-021 CONTRACTS.md section R2-03). Nothing stops the lane.
 #[tokio::test]
@@ -696,10 +681,9 @@ async fn a_refused_acknowledgement_flips_readiness_until_it_publishes() {
         url: url.clone(),
         nkey_seed_path: Some(seed_path),
     };
-    let tasks = policy_bus::start(fixture.database.clone(), &bus, Arc::clone(&health))
-        .await
-        .expect("the lane starts: its consume permissions are intact");
+    let task = policy_bus::start(fixture.database.clone(), bus, &health, PATIENCE);
     health.mark_startup_complete();
+    let stop = health.stop().clone();
 
     let port = claim_port().expect("a port for the admin listener");
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -707,9 +691,11 @@ async fn a_refused_acknowledgement_flips_readiness_until_it_publishes() {
         .expect("the admin listener binds");
     let server =
         tokio::spawn(async move { axum::serve(listener, admin_router(health, String::new)).await });
-    let (status, body) = ready_probe(port).await;
-    assert_eq!(status, 200, "a lane that has not failed is ready: {body}");
-    assert_eq!(check_state(&body, "bus_publish").as_deref(), Some("pass"));
+    eventually("a lane that has not failed is ready", async || {
+        let (status, body) = ready_probe(port).await;
+        status == 200 && check_state(&body, "outbox").as_deref() == Some("pass")
+    })
+    .await;
 
     let sequence = publish_command(
         &admin,
@@ -726,7 +712,7 @@ async fn a_refused_acknowledgement_flips_readiness_until_it_publishes() {
     let deadline = Instant::now() + REFUSAL_PATIENCE;
     let flipped = refuse_three_times(&fixture, port, deadline).await;
     assert_eq!(
-        check_state(&flipped, "bus_publish").as_deref(),
+        check_state(&flipped, "outbox").as_deref(),
         Some("fail"),
         "{flipped}"
     );
@@ -736,7 +722,7 @@ async fn a_refused_acknowledgement_flips_readiness_until_it_publishes() {
         "{flipped}"
     );
     assert!(
-        tasks.iter().all(|task| !task.is_finished()),
+        !task.is_finished(),
         "an unhealthy publisher never stops the lane"
     );
     assert!(
@@ -763,9 +749,8 @@ async fn a_refused_acknowledgement_flips_readiness_until_it_publishes() {
     assert_eq!(published.len(), 1);
 
     server.abort();
-    for task in &tasks {
-        task.abort();
-    }
+    stop.cancel();
+    task.await.expect("the lane stops when it is told to");
     fixture.cleanup().await.expect("cleanup");
     let _ = std::fs::remove_dir_all(&authorized.directory);
 }

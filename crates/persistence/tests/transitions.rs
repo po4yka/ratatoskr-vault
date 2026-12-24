@@ -1,7 +1,7 @@
 //! The `apply_transition` contract: one transaction owns the status move, its revision evidence,
 //! and the state-changed event.
 //!
-//! A legal move writes the new status and exactly one outbox row carrying `target_id`,
+//! A legal move writes the new status and exactly one event row carrying `target_id`,
 //! `from_status`, `to_status`, `policy_revision` and `correlation_id`. A same-status call is an
 //! annotation that emits no events. Anything failing mid-flight leaves no partial evidence.
 
@@ -67,12 +67,12 @@ async fn stored_status(fixture: &TestDatabase, target_id: Uuid) -> String {
 }
 
 /// How many state-changed events the target owes the bus.
-async fn outbox_rows(fixture: &TestDatabase, target_id: Uuid) -> i64 {
-    sqlx::query_scalar("select count(*) from git_vault.outbox where aggregate_id = $1")
+async fn event_rows(fixture: &TestDatabase, target_id: Uuid) -> i64 {
+    sqlx::query_scalar("select count(*) from git_vault.events where aggregate_id = $1")
         .bind(target_id.to_string())
         .fetch_one(fixture.pool())
         .await
-        .expect("the outbox count must run")
+        .expect("the event count must run")
 }
 
 /// How many revision-evidence rows exist for the pair.
@@ -255,7 +255,7 @@ async fn legal_move_persists_status_and_exactly_one_state_changed_event() {
         .expect("a legal move must be applied");
 
     assert_eq!(stored_status(&fixture, target).await, "cloning");
-    assert_eq!(outbox_rows(&fixture, target).await, 1);
+    assert_eq!(event_rows(&fixture, target).await, 1);
 
     let (event_type, payload_target, from_status, to_status, policy_revision, correlation_id): (
         String,
@@ -271,7 +271,7 @@ async fn legal_move_persists_status_and_exactly_one_state_changed_event() {
                 payload->>'to_status',
                 (payload->>'policy_revision')::bigint,
                 payload->>'correlation_id'
-         from git_vault.outbox
+         from git_vault.events
          where aggregate_id = $1 and event_type = 'vault.target.state_changed.v1'",
     )
     .bind(target.to_string())
@@ -302,7 +302,7 @@ async fn same_status_call_annotates_without_events() {
         .expect("a same-status annotation must be accepted");
 
     assert_eq!(stored_status(&fixture, target).await, "ready");
-    assert_eq!(outbox_rows(&fixture, target).await, 0);
+    assert_eq!(event_rows(&fixture, target).await, 0);
 
     fixture.cleanup().await.expect("cleanup");
 }
@@ -322,7 +322,7 @@ async fn guard_refusal_mid_transaction_leaves_no_evidence() {
     assert!(outcome.is_err(), "excluded -> ready must be refused");
     assert_eq!(stored_status(&fixture, target).await, "excluded");
     assert_eq!(revision_rows(&fixture, target, 9).await, 0);
-    assert_eq!(outbox_rows(&fixture, target).await, 0);
+    assert_eq!(event_rows(&fixture, target).await, 0);
 
     fixture.cleanup().await.expect("cleanup");
 }

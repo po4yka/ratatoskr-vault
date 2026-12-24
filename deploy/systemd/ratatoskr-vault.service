@@ -1,0 +1,67 @@
+[Unit]
+Description=Ratatoskr Vault
+Documentation=https://github.com/po4yka/ratatoskr-vault/blob/main/docs/specs/service-runtime.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+# Stopped and restarted with the rest of the deployment; see ratatoskr.target in ratatoskr-platform.
+PartOf=ratatoskr.target
+
+[Service]
+Type=exec
+# The user and its group come from deploy/sysusers.d/ratatoskr-vault.conf.
+User=ratatoskr-vault
+Group=ratatoskr-vault
+EnvironmentFile=/etc/ratatoskr/vault.conf
+ExecStartPre=/usr/local/bin/ratatoskr-vault check-config
+ExecStart=/usr/local/bin/ratatoskr-vault
+Restart=always
+RestartSec=10s
+KillSignal=SIGTERM
+# Above the largest sum of drain_seconds and grace_seconds that the configuration accepts (120).
+TimeoutStopSec=130s
+
+StandardOutput=append:/mnt/nvme/ratatoskr/logs/vault.log
+StandardError=append:/mnt/nvme/ratatoskr/logs/vault.log
+
+# Starting values to measure on the host, not results. The limits include the Git processes: up to
+# four at a time, and each one indexes a pack with several threads.
+MemoryHigh=1536M
+MemoryMax=2G
+CPUQuota=200%
+TasksMax=512
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# `ratatoskr` is the shared group of every Ratatoskr unit: /etc/ratatoskr is 0750 root:ratatoskr and
+# /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr (ratatoskr-platform deploy/README.md step 1), so
+# without it this process cannot reach its own nkey seed. `Group=` sets the primary group only.
+SupplementaryGroups=ratatoskr
+# The mirror root, the clone staging root and the restore scratch root of .env.example. The leading
+# `-` lets the unit start while a root does not exist.
+ReadWritePaths=-/mnt/nvme/ratatoskr/vault -/mnt/nvme/ratatoskr/vault-work -/mnt/nvme/ratatoskr/vault-restore-scratch
+ReadOnlyPaths=/etc/ratatoskr/vault.nkey
+
+[Install]
+WantedBy=ratatoskr.target

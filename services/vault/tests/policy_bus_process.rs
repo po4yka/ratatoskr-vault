@@ -1,6 +1,6 @@
-//! The shipped binary with a bus configured: the lane works end to end inside the process, and
-//! losing the broker flips `/health/ready` and ends the process non-zero instead of leaving a
-//! ready process that can no longer do its work (XR-021 CONTRACTS.md section S02 rule 5).
+//! The shipped binary with a bus configured: the lane works end to end inside the process, a broker
+//! that is down or lost fails `/health/ready` while the process keeps serving, and the lane works
+//! again when the broker is back.
 //!
 //! Each test runs its own broker on a private port, so the broker can be killed without touching
 //! the shared development server.
@@ -86,6 +86,16 @@ impl Process {
         panic!("the process never became ready");
     }
 
+    /// Asks the process to stop, as a supervisor does.
+    fn terminate(&self) {
+        let status = Command::new("kill")
+            .arg("-TERM")
+            .arg(self.child.id().to_string())
+            .status()
+            .expect("kill(1) runs");
+        assert!(status.success(), "SIGTERM was not delivered: {status}");
+    }
+
     fn wait_for_exit(&mut self) -> Option<i32> {
         let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline {
@@ -160,46 +170,86 @@ async fn the_binary_applies_a_published_policy_and_acknowledges_it() {
     database.cleanup().await.expect("cleanup");
 }
 
-/// Killing the broker flips readiness to failed with the bus named, and the process exits
-/// non-zero after its drain; it does not sit ready.
+/// Polls until `condition` holds for the readiness response of the process.
+fn wait_until(process: &Process, what: &str, condition: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !condition(&process.body()) {
+        assert!(
+            Instant::now() < deadline,
+            "did not happen in time: {what}\n{}\n--- process log ---\n{}",
+            process.body(),
+            process.log_text()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Without a broker the process starts, answers its probes, names the bus as the failed check, and
+/// still stops cleanly. The database it needs is there, so nothing else is wrong.
 #[tokio::test(flavor = "multi_thread")]
-async fn losing_the_broker_flips_readiness_and_exits_non_zero() {
+async fn the_process_serves_while_the_broker_is_down() {
+    let directory = tempdir("broker-down");
+    let database = TestDatabase::create().await.expect("a database");
+    let nobody = claim_port().expect("a port without a listener");
+    let mut process = Process::spawn(
+        &database.url(),
+        &format!("nats://127.0.0.1:{nobody}"),
+        &directory,
+    );
+    tokio::task::block_in_place(|| {
+        wait_until(&process, "the bus is reported as disconnected", |body| {
+            body.starts_with("HTTP/1.1 503")
+                && body.contains(r#"{"name":"bus","state":"fail","reason":"disconnected"}"#)
+                && body.contains(r#"{"name":"startup","state":"pass"}"#)
+        });
+        let live = probe(process.admin_port, "/health/live").unwrap_or_default();
+        assert!(live.starts_with("HTTP/1.1 200"), "{live}");
+        process.terminate();
+        assert_eq!(process.wait_for_exit(), Some(0), "{}", process.log_text());
+    });
+    database.cleanup().await.expect("cleanup");
+}
+
+/// A lost broker fails readiness and does not end the process. When the broker is back, but Edge
+/// has not provisioned the durable yet, the process still waits. Then the lane applies a command.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lane_recovers_after_the_broker_was_lost() {
     let directory = tempdir("broker-loss");
     let mut broker = Broker::spawn(&directory, "").expect("a private broker");
     let client = async_nats::connect(broker.url()).await.expect("connect");
     provision_topology(&client).await.expect("topology");
     let database = TestDatabase::create().await.expect("a database");
-
     let mut process = Process::spawn(&database.url(), &broker.url(), &directory);
     tokio::task::block_in_place(|| process.wait_for_ready_response());
 
     broker.stop();
-
-    let went_not_ready = tokio::task::block_in_place(|| {
-        let deadline = Instant::now() + PATIENCE;
-        while Instant::now() < deadline {
-            // Connection refused counts too: the drain window is short and the process may
-            // already be gone, which is the exit the next assertion checks.
-            if process.ready() != Some(true) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
+    tokio::task::block_in_place(|| {
+        wait_until(&process, "readiness fails after the loss", |body| {
+            body.starts_with("HTTP/1.1 503")
+        });
+        broker.restart().expect("the broker is back");
+        std::thread::sleep(Duration::from_secs(3));
     });
-    assert!(
-        went_not_ready,
-        "readiness stayed 200 after the broker was killed\n{}\n--- process log ---\n{}",
-        process.body(),
-        process.log_text()
+    assert_eq!(
+        process.ready(),
+        Some(false),
+        "the streams are gone, so the durable is missing"
     );
 
-    let code = tokio::task::block_in_place(|| process.wait_for_exit());
-    assert!(
-        matches!(code, Some(status) if status != 0),
-        "the process must exit non-zero after losing the broker, got {code:?}\n{}",
-        process.log_text()
-    );
+    let client = async_nats::connect(broker.url()).await.expect("connect");
+    let context = provision_topology(&client).await.expect("topology");
+    tokio::task::block_in_place(|| process.wait_for_ready_response());
+    let payload = command_bytes(Uuid::now_v7(), 1, &[REPO_A]).expect("a command");
+    publish_command(&context, payload, "after-the-loss")
+        .await
+        .expect("published");
+    wait_for_acknowledgements(&context, 1, PATIENCE)
+        .await
+        .expect("the same process acknowledged the command");
+    tokio::task::block_in_place(|| {
+        process.terminate();
+        assert_eq!(process.wait_for_exit(), Some(0), "{}", process.log_text());
+    });
     database.cleanup().await.expect("cleanup");
 }
 

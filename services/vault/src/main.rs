@@ -11,6 +11,7 @@
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ratatoskr_vault::policy_bus;
 use ratatoskr_vault_core::config::VaultConfig;
@@ -49,16 +50,19 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
         }
 
         // The lane needs the database it writes to; configuration refuses a bus without one
-        // (exit 78), so both are present here or the lane is not configured at all. A lane that
-        // cannot reach its broker or verify its durable refuses the start (exit 1) rather than
-        // reporting ready beside work it cannot do.
-        let tasks = match (config.bus.as_ref(), database.as_ref()) {
+        // (exit 78), so both are present here or the lane is not configured at all. A broker that
+        // is down does not stop the start: the process serves and reports the bus as not ready.
+        let background = match (config.bus.clone(), database.clone()) {
             (Some(bus), Some(database)) => {
-                policy_bus::start(database.clone(), bus, Arc::clone(health))
-                    .await
-                    .map_err(|reason| format!("the policy lane could not start: {reason}"))?
+                let window = config.shutdown.drain_seconds + config.shutdown.grace_seconds;
+                Some(policy_bus::start(
+                    database,
+                    bus,
+                    health,
+                    Duration::from_secs(window),
+                ))
             }
-            _ => Vec::new(),
+            _ => None,
         };
 
         Ok(Serving {
@@ -66,7 +70,7 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
             // their plan items.
             routes: None,
             database,
-            tasks,
+            background,
         })
     }
 }

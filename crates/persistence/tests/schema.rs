@@ -15,8 +15,8 @@ use ratatoskr_vault_persistence::Database;
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use uuid::Uuid;
 
-/// The sixteen tables `docs/ARCHITECTURE.md` section 4 names, and no others are required here.
-const REQUIRED_TABLES: [&str; 16] = [
+/// The seventeen tables `docs/ARCHITECTURE.md` section 4 names, and no others are required here.
+const REQUIRED_TABLES: [&str; 17] = [
     "targets",
     "desired_state_revisions",
     "mirrors",
@@ -31,6 +31,7 @@ const REQUIRED_TABLES: [&str; 16] = [
     "tombstones",
     "storage_locations",
     "collector_runs",
+    "events",
     "outbox",
     "inbox",
 ];

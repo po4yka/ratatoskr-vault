@@ -77,13 +77,13 @@ async fn ingest_then_converge_applies_first_policy_end_to_end() {
                 payload->>'to_status',
                 (payload->>'policy_revision')::bigint,
                 payload->>'correlation_id'
-         from git_vault.outbox
+         from git_vault.events
          where aggregate_id = $1 and event_type = 'vault.target.state_changed.v1'",
     )
     .bind(target_id.to_string())
     .fetch_all(fixture.pool())
     .await
-    .expect("the outbox read must run");
+    .expect("the event read must run");
 
     assert_eq!(events.len(), 1);
     assert!(
@@ -97,12 +97,12 @@ async fn ingest_then_converge_applies_first_policy_end_to_end() {
     fixture.cleanup().await.expect("cleanup");
 }
 
-/// How many events the bus is owed in total.
-async fn outbox_total(fixture: &TestDatabase) -> i64 {
-    sqlx::query_scalar("select count(*) from git_vault.outbox")
+/// How many events are recorded in total.
+async fn event_total(fixture: &TestDatabase) -> i64 {
+    sqlx::query_scalar("select count(*) from git_vault.events")
         .fetch_one(fixture.pool())
         .await
-        .expect("the outbox count must run")
+        .expect("the event count must run")
 }
 
 /// The stored status of the named repository's target.
@@ -146,7 +146,7 @@ async fn run_cycle_twice_is_fully_idempotent() {
         .await
         .expect("the first cycle must run");
 
-    let events_before = outbox_total(&fixture).await;
+    let events_before = event_total(&fixture).await;
     let status_before = stored_status(&fixture, "cycle-twice").await;
 
     let mut replay = FakeSource {
@@ -157,7 +157,7 @@ async fn run_cycle_twice_is_fully_idempotent() {
         .expect("a redelivered message must be absorbed silently");
 
     assert_eq!(report.executable, 0);
-    assert_eq!(outbox_total(&fixture).await, events_before);
+    assert_eq!(event_total(&fixture).await, events_before);
     assert_eq!(stored_status(&fixture, "cycle-twice").await, status_before);
 
     fixture.cleanup().await.expect("cleanup");

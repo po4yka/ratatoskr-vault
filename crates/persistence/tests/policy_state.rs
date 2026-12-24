@@ -192,11 +192,11 @@ async fn the_governed_list_ignores_the_source_s_own_revisions_from_the_asked_ver
     fixture.cleanup().await.expect("cleanup");
 }
 
-/// How many acknowledgement rows the outbox holds, with the aggregate and marker of the first.
-async fn acknowledgement_rows(fixture: &TestDatabase) -> (i64, Option<String>, Option<String>) {
+/// How many acknowledgement rows the outbox holds, with the marker of the first.
+async fn acknowledgement_rows(fixture: &TestDatabase) -> (i64, Option<String>) {
     sqlx::query_as(
-        "select count(*), min(aggregate_id::text), min(payload->>'marker')
-         from git_vault.outbox where event_type = 'vault.backup_policy.acknowledged.v1'",
+        "select count(*), min(payload->>'marker')
+         from git_vault.outbox where subject = 'evt.vault.backup_policy.acknowledged.v1'",
     )
     .fetch_one(fixture.pool())
     .await
@@ -258,11 +258,7 @@ async fn a_policy_decision_is_recorded_once_with_its_acknowledgement() {
     );
     assert_eq!(
         acknowledgement_rows(&fixture).await,
-        (
-            1,
-            Some("backup_policy:7".to_owned()),
-            Some("accepted-7".to_owned())
-        )
+        (1, Some("accepted-7".to_owned()))
     );
 
     // The same command again: nothing is written, not even a second acknowledgement.

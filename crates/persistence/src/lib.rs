@@ -14,8 +14,8 @@
 pub mod test_support;
 
 mod lfs_collection;
+mod messaging;
 mod mirror_lifecycle;
-mod outbox_relay;
 mod policy_lane;
 mod replication;
 mod restore_verification;
@@ -26,17 +26,17 @@ mod wiki;
 
 use std::time::Duration;
 
+use ratatoskr_service_runtime::{Inbox, Outbox, SchemaNameError};
 use ratatoskr_vault_core::delivery::{ValidatedDelivery, correlation_key};
 use ratatoskr_vault_core::error::VaultError;
 use ratatoskr_vault_core::target_state::TargetStatus;
 use secrecy::ExposeSecret as _;
-use sqlx::error::DatabaseError;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use uuid::Uuid;
 
 pub use crate::lfs_collection::LfsCollectionTerminal;
+pub use crate::messaging::{ACKNOWLEDGEMENT_SUBJECT, POLICY_COMMAND_SUBJECT};
 pub use crate::mirror_lifecycle::QuotaReservationOutcome;
-pub use crate::outbox_relay::{ACKNOWLEDGEMENT_EVENT_TYPE, DueOutboxRow, PublishBacklog};
 pub use crate::policy_lane::{PolicyCommandOutcome, PolicyDecisionRecord, RecordedDecision};
 pub use crate::replication::{
     DueReplicationUnit, ReplicaTargetObservation, StoredReplicaPlacement,
@@ -85,6 +85,10 @@ pub enum PersistenceError {
     #[error("the database schema could not be applied")]
     Schema(#[source] sqlx::Error),
 
+    /// The name of the schema is not usable in SQL.
+    #[error("the database schema name is invalid")]
+    SchemaName(#[source] SchemaNameError),
+
     /// A query failed.
     #[error("a database query failed")]
     Query(#[source] sqlx::Error),
@@ -94,6 +98,8 @@ pub enum PersistenceError {
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,
+    outbox: Outbox,
+    inbox: Inbox,
 }
 
 impl Database {
@@ -118,7 +124,7 @@ impl Database {
             .await
             .map_err(PersistenceError::Connect)?;
 
-        Ok(Self { pool })
+        Self::over(pool)
     }
 
     /// Apply [`SCHEMA`] to a database that does not have it yet.
@@ -267,8 +273,8 @@ impl Database {
 
         if from_status != to_status.as_str() {
             sqlx::query(
-                "insert into git_vault.outbox
-                     (event_id, event_type, aggregate_type, aggregate_id, payload, created_at)
+                "insert into git_vault.events
+                     (event_id, event_type, aggregate_type, aggregate_id, payload, recorded_at)
                  values ($1, 'vault.target.state_changed.v1', 'target', $2,
                          jsonb_build_object('target_id', $2, 'from_status', $3,
                                             'to_status', $4, 'policy_revision', $5,
@@ -318,21 +324,13 @@ impl Database {
             .await
             .map_err(|err| classify_status_update_failure(&err))?;
 
-        let claim = sqlx::query(
-            "insert into git_vault.inbox (message_id, source, consumed_at) values ($1, $2, now())",
-        )
-        .bind(message_id)
-        .bind(source)
-        .execute(&mut *tx)
-        .await;
-        if let Err(err) = claim {
-            if err
-                .as_database_error()
-                .is_some_and(DatabaseError::is_unique_violation)
-            {
-                return Err(VaultError::DuplicateDelivery);
-            }
-            return Err(classify_status_update_failure(&err));
+        let first = self
+            .inbox
+            .record(&mut tx, source, message_id, POLICY_COMMAND_SUBJECT)
+            .await
+            .map_err(|err| classify_status_update_failure(&err))?;
+        if !first {
+            return Err(VaultError::DuplicateDelivery);
         }
 
         let created: Option<Uuid> = sqlx::query_scalar(
@@ -355,8 +353,8 @@ impl Database {
                 // First sight is enrollment (design D6): the insert of the target row IS the
                 // status write, so its event joins the same transaction as null -> requested.
                 sqlx::query(
-                    "insert into git_vault.outbox
-                         (event_id, event_type, aggregate_type, aggregate_id, payload, created_at)
+                    "insert into git_vault.events
+                         (event_id, event_type, aggregate_type, aggregate_id, payload, recorded_at)
                      values ($1, 'vault.target.state_changed.v1', 'target', $2,
                              jsonb_build_object('target_id', $2, 'from_status', null,
                                                 'to_status', 'requested',

@@ -1432,49 +1432,79 @@ create trigger collector_runs_are_append_only
     for each row execute function git_vault.reject_terminal_evidence_mutation();
 
 -- ---------------------------------------------------------------------------------------------
--- outbox: events Vault owes the bus, written in the same transaction as their cause
+-- events: facts Vault records in the same transaction as their cause and does not publish
 -- ---------------------------------------------------------------------------------------------
 
-create table git_vault.outbox (
+create table git_vault.events (
     event_id        uuid        primary key,
     event_type      text        not null,
     aggregate_type  text        not null,
-    -- An entity reference, not an identity: a target id, a report id, or `backup_policy:<version>`.
     aggregate_id    text        not null,
     payload         jsonb       not null,
-    created_at      timestamptz not null,
-    published_at    timestamptz,
-    -- Relay bookkeeping (XR-021 S02 rule 3): a failed publish counts, keeps a safe class token and
-    -- backs off, so a failing head row never starves the rows behind it.
-    attempt_count   integer     not null default 0,
-    last_error      text,
-    next_attempt_at timestamptz,
+    recorded_at     timestamptz not null,
 
-    -- A CLOSED list (XR-021 S02 rule 2): a type the relay has no subject for cannot be inserted.
-    constraint outbox_event_type_is_known
+    constraint events_type_is_known
         check (event_type in (
             'vault.target.state_changed.v1',
             'vault.snapshot.verification_failed.v1',
-            'vault.restore.failed.v1',
-            'vault.backup_policy.acknowledged.v1'
+            'vault.restore.failed.v1'
         )),
-    constraint outbox_attempts_are_not_negative
+    constraint events_aggregate_type_is_known
+        check (aggregate_type in ('target', 'snapshot_verification', 'restore_drill'))
+);
+
+comment on table git_vault.events is
+    'Append-only facts about targets and evidence. They are not in the outbox, because the fleet has '
+    'no contract and no broker right for their subjects and the relay publishes every outbox row. '
+    'The payload carries references and hashes, never credentials or repository contents.';
+create index events_aggregate_idx on git_vault.events (aggregate_id, recorded_at desc);
+
+create trigger events_are_append_only
+    before update or delete on git_vault.events
+    for each row execute function git_vault.reject_terminal_evidence_mutation();
+
+-- ---------------------------------------------------------------------------------------------
+-- outbox: messages Vault owes the bus, written in the same transaction as their cause
+-- ---------------------------------------------------------------------------------------------
+
+-- The table of ratatoskr-service-runtime (crates/service-runtime/sql/messaging.sql in
+-- ratatoskr-contracts), with the list of the subjects that Vault publishes.
+create table git_vault.outbox (
+    message_id       uuid        primary key,
+    position         bigint      generated always as identity,
+    subject          text        not null,
+    payload          jsonb       not null,
+    enqueued_at      timestamptz not null default clock_timestamp(),
+    attempt_count    integer     not null default 0,
+    next_attempt_at  timestamptz not null default clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
+    undeliverable_at timestamptz,
+
+    constraint outbox_subject_is_a_message_subject
+        check (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    constraint outbox_payload_is_an_object
+        check (jsonb_typeof(payload) = 'object'),
+    constraint outbox_attempt_count_is_not_negative
         check (attempt_count >= 0),
-    constraint outbox_last_error_is_a_class_token
-        check (last_error is null or last_error ~ '^[a-z_]{1,64}$'),
-    constraint outbox_aggregate_type_is_bounded
-        check (length(aggregate_type) between 1 and 64)
+    constraint outbox_claim_is_whole
+        check ((claimed_by is null) = (claimed_until is null)),
+    constraint outbox_last_error_is_a_class
+        check (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    constraint outbox_has_one_final_state
+        check (published_at is null or undeliverable_at is null),
+    constraint outbox_subject_is_published_here
+        check (subject = 'evt.vault.backup_policy.acknowledged.v1')
 );
 
 comment on table git_vault.outbox is
-    'Transactional outbox. Events are `verified` or `restorable` only after the corresponding '
-    'evidence exists; the payload carries references and hashes, never credentials or repository '
-    'contents.';
-create index outbox_unpublished_idx on git_vault.outbox (created_at) where published_at is null;
--- The relay's only read: due acknowledgement rows in creation order.
-create index outbox_acknowledgement_due_idx
-    on git_vault.outbox (created_at, event_id)
-    where published_at is null and event_type = 'vault.backup_policy.acknowledged.v1';
+    'Transactional outbox. The relay publishes every row, so only a subject that the broker lets '
+    'Vault publish may be stored. Published rows stay: backup_policy_commands refers to them.';
+create index outbox_unpublished_idx on git_vault.outbox (position)
+    where published_at is null and undeliverable_at is null;
 
 -- ---------------------------------------------------------------------------------------------
 -- backup_policy_commands: one row per policy command Vault decided
@@ -1485,7 +1515,7 @@ create table git_vault.backup_policy_commands (
     policy_version      bigint      not null,
     outcome             text        not null,
     rejection_code      text,
-    acknowledgement_id  uuid        not null unique references git_vault.outbox (event_id),
+    acknowledgement_id  uuid        not null unique references git_vault.outbox (message_id),
     decided_at          timestamptz not null,
 
     constraint backup_policy_commands_version_is_positive
@@ -1514,19 +1544,22 @@ create trigger backup_policy_commands_are_append_only
 -- inbox: deduplication for at-least-once delivery into Vault
 -- ---------------------------------------------------------------------------------------------
 
+-- The table of ratatoskr-service-runtime, without an addition. `consumer` is the source label of a
+-- desired-state delivery.
 create table git_vault.inbox (
-    message_id      uuid        not null,
-    source          text        not null,
-    consumed_at     timestamptz not null,
-    processed_at    timestamptz,
+    consumer    text        not null,
+    message_id  uuid        not null,
+    subject     text        not null,
+    outcome     text        not null,
+    consumed_at timestamptz not null default clock_timestamp(),
 
-    constraint inbox_source_is_bounded
-        check (length(source) between 1 and 64),
-
-    constraint inbox_message_key primary key (source, message_id)
+    constraint inbox_message_is_consumed_once
+        primary key (consumer, message_id),
+    constraint inbox_outcome_is_known
+        check (outcome in ('applied', 'skipped', 'rejected'))
 );
 
 comment on table git_vault.inbox is
     'At-least-once delivery means duplicates happen. A duplicate desired-state event reconciles '
     'the same target rather than enrolling a second mirror, and this table is how the handler '
-    'knows it has seen the message before.';
+    'knows it has seen the message before. A row is deleted 8 days after its message.';

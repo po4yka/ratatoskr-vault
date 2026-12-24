@@ -35,8 +35,8 @@ map, so a manual `UPDATE` meets the same rule as Vault.
 ## Events
 
 - A move by reconciliation commits the new status together with exactly one `vault.target.state_changed.v1` in
-  the outbox. The event names the target, the previous and the new status, the governing policy revision and
-  the correlation id. The first enrolment has no previous status. If the transaction fails, neither the status
+  `git_vault.events`. The event names the target, the previous and the new status, the governing policy
+  revision and the correlation id. The first enrolment has no previous status. If the transaction fails, neither the status
   nor the event remains.
 - A write of the current status is an annotation. It succeeds and produces no event.
 - Planned: the same event for the moves of the mirror lifecycle, the collectors and the deletion worker. Today
