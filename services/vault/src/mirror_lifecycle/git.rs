@@ -1,5 +1,6 @@
 //! The Git calls of one mirror run: the time limit, the byte limit and the class of a failure.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ pub(super) enum GitCallFailure {
     Cancelled,
     /// The directory grew over the reservation of the run.
     OverBudget,
+    /// The fetch brought everything but the refs whose names a deleted ref blocks.
+    RefsBlocked,
     /// The call failed for this reason.
     Failed(FailureClass),
 }
@@ -35,6 +38,9 @@ impl GitCallFailure {
                 checkpoint: operation.checkpoint(),
             },
             Self::OverBudget => MirrorResult::QuotaRefused,
+            Self::RefsBlocked => MirrorResult::Failed {
+                failure: FailureClass::RemoteUnavailable,
+            },
             Self::Failed(failure) => MirrorResult::Failed { failure },
         }
     }
@@ -96,6 +102,9 @@ impl MirrorLifecycle {
         }
         if outcome.exit_code == 0 {
             return Ok(());
+        }
+        if outcome.remote_failure() == RemoteFailure::RefsBlocked {
+            return Err(GitCallFailure::RefsBlocked);
         }
         Err(GitCallFailure::Failed(transfer_class(
             outcome.remote_failure(),
@@ -244,7 +253,7 @@ const fn transfer_class(failure: RemoteFailure, was_public: bool) -> FailureClas
         }
         RemoteFailure::RateLimited => FailureClass::RateLimited,
         RemoteFailure::DiskFull => FailureClass::DiskFull,
-        RemoteFailure::Unavailable => FailureClass::RemoteUnavailable,
+        RemoteFailure::RefsBlocked | RemoteFailure::Unavailable => FailureClass::RemoteUnavailable,
     }
 }
 
@@ -279,20 +288,32 @@ pub(crate) fn directory_size(directory: &Path) -> Result<u64, std::io::Error> {
 
 /// Removes what a killed Git leaves in a mirror: lock files and partial objects and packs. Both
 /// block or waste, and neither holds data that a ref reaches.
+///
+/// A ref is a file with the name of the branch, so `tmp_` means something in `objects/` only. Git
+/// refuses a ref whose name ends with `.lock`.
 pub(super) fn remove_interrupted_files(mirror: &Path) -> Result<(), std::io::Error> {
-    for entry in std::fs::read_dir(mirror)? {
+    remove_leftovers(mirror, &|name| is_lock(name))?;
+    remove_leftovers(&mirror.join("objects"), &|name| {
+        is_lock(name) || name.to_string_lossy().starts_with("tmp_")
+    })
+}
+
+fn is_lock(name: &OsStr) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension == "lock")
+}
+
+fn remove_leftovers(
+    directory: &Path,
+    is_leftover: &dyn Fn(&OsStr) -> bool,
+) -> Result<(), std::io::Error> {
+    for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
         if entry.file_type()?.is_dir() {
-            remove_interrupted_files(&path)?;
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let locked = path
-            .extension()
-            .is_some_and(|extension| extension == "lock");
-        if locked || name.starts_with("tmp_") {
+            remove_leftovers(&path, is_leftover)?;
+        } else if is_leftover(&entry.file_name()) {
             std::fs::remove_file(&path)?;
         }
     }

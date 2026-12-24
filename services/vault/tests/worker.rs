@@ -636,6 +636,87 @@ async fn a_rename_keeps_the_mirror_and_a_replaced_history_keeps_the_old_snapshot
     bench.finish().await;
 }
 
+/// The ref names of every stored manifest.
+fn preserved_refs(directory: &Path) -> Vec<Vec<String>> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(directory).expect("the blobs") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            all.extend(preserved_refs(&path));
+        } else if let Ok(serde_json::Value::Object(manifest)) =
+            serde_json::from_slice(&std::fs::read(&path).expect("a blob"))
+        {
+            let refs = manifest.get("refs").and_then(serde_json::Value::as_array);
+            let refs = refs.expect("the refs of a manifest");
+            all.push(
+                refs.iter()
+                    .map(|entry| {
+                        entry
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .expect("a name")
+                            .to_owned()
+                    })
+                    .collect(),
+            );
+        }
+    }
+    all
+}
+
+/// Git cannot hold `topic` and `topic/one` together. When the source replaces one by the other, the
+/// old refs go from the mirror, and a checked snapshot has them before that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_that_the_source_deleted_goes_only_when_it_blocks_and_after_a_snapshot() {
+    let bench = Bench::new().await;
+    let source = bench.repository("refs", 1);
+    for branch in ["topic", "nested/one", "deleted"] {
+        git(&["branch", branch], &source);
+    }
+    let target = bench.deliver("refs", |_policy| {}).await;
+    let worker = bench.start();
+    bench.wait_for(target, "healthy", None).await;
+
+    git(&["branch", "-D", "deleted"], &source);
+    commit(&source, "second");
+    bench.run_again(target, WorkTask::Mirror).await;
+    assert_eq!(bench.count(SNAPSHOTS, target).await, 2);
+    let has = |refs: &[String], branch: &str| refs.contains(&format!("refs/heads/{branch}"));
+    let manifests = preserved_refs(&bench.root.join("blobs"));
+    assert!(manifests.iter().all(|refs| has(refs, "deleted")));
+
+    // Both directions, and one new commit that the blocked fetch can still bring.
+    git(&["branch", "-D", "topic", "nested/one"], &source);
+    git(&["branch", "topic/one"], &source);
+    git(&["branch", "nested"], &source);
+    commit(&source, "third");
+    bench.run_again(target, WorkTask::Mirror).await;
+    bench.wait_for(target, "healthy", None).await;
+
+    let manifests = preserved_refs(&bench.root.join("blobs"));
+    let new: Vec<_> = manifests
+        .iter()
+        .filter(|refs| has(refs, "topic/one"))
+        .collect();
+    assert_eq!(new.len(), 1, "{manifests:?}");
+    assert!(
+        new.iter()
+            .all(|refs| has(refs, "nested") && !has(refs, "topic"))
+    );
+    assert!(
+        manifests
+            .iter()
+            .any(|refs| has(refs, "topic") && has(refs, "nested/one") && has(refs, "deleted")),
+        "{manifests:?}"
+    );
+    let unproved = "select count(*) from git_vault.snapshots where target_id = $1 and not exists (
+        select 1 from git_vault.integrity_checks checks
+        where checks.snapshot_id = snapshots.snapshot_id and outcome = 'passed')";
+    assert_eq!(bench.count(unproved, target).await, 0);
+    worker.stop().await;
+    bench.finish().await;
+}
+
 /// GitHub limits an address and not a repository: after the first refusal the other clones wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rate_limit_pauses_every_clone_and_not_only_the_refused_one() {

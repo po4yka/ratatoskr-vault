@@ -62,6 +62,14 @@ The `SNAPSHOTS__` section needs the mirror section.
 - `SNAPSHOTS__MAX_BUNDLE_BYTES` is positive: the largest file of a snapshot.
 - `SNAPSHOTS__GLOBAL_MAX_BYTES` is at least that large: the space of all snapshots.
 
+## Disk space
+
+- Vault keeps its own budgets and does not look at the free space of the disk. The operator must keep the sum of
+  `MIRROR__GLOBAL_MAX_BYTES`, `SNAPSHOTS__GLOBAL_MAX_BYTES` and `VERIFICATION__SCRATCH_BYTE_BUDGET` below the size of the
+  disk, with room for everything else on it. No start check compares them.
+- `.env.example` has 100 GiB, 160 GiB and 20 GiB, which leaves about 165 GB of a 466 GB disk. A new bundle is on the disk
+  twice until it is published, at most `SNAPSHOTS__MAX_BUNDLE_BYTES` for each running job.
+
 ## Git LFS
 
 The `LFS__` section needs the mirror section.

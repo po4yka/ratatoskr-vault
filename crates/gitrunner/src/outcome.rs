@@ -102,6 +102,8 @@ pub enum RemoteFailure {
     RateLimited,
     /// The local disk is full.
     DiskFull,
+    /// A ref that the source deleted blocks the name of a new one, like `a` and `a/b`.
+    RefsBlocked,
     /// Everything else: the network, the host, or a message this version does not know.
     Unavailable,
 }
@@ -134,6 +136,10 @@ impl RunOutcome {
             "error: 403",
         ]) {
             RemoteFailure::AuthenticationRequired
+        } else if text.contains("cannot lock ref")
+            && says(&["; cannot create 'refs/", "old, conflicting branches"])
+        {
+            RemoteFailure::RefsBlocked
         } else {
             RemoteFailure::Unavailable
         }
@@ -177,6 +183,14 @@ mod tests {
             (
                 "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 429",
                 RemoteFailure::RateLimited,
+            ),
+            (
+                "error: cannot lock ref 'refs/heads/a/b': 'refs/heads/a' exists; cannot create 'refs/heads/a/b'\n ! [new branch]      a/b        -> a/b  (unable to update local ref)",
+                RemoteFailure::RefsBlocked,
+            ),
+            (
+                "error: cannot lock ref 'refs/heads/a': Unable to create '/m.git/refs/heads/a.lock': File exists.",
+                RemoteFailure::Unavailable,
             ),
             (
                 "fatal: write error: No space left on device",

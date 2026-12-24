@@ -8,7 +8,7 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 - Typed code builds an argument vector, and Vault starts the binary directly. No shell takes part.
 - The caller gives the runner a list of allowed subcommands. A subcommand outside the list is refused before a
   process starts. The runner knows `init`, `version`, `fsck`, `fetch`, `rev-list`, `clone`, `show-ref`,
-  `bundle` and `ls-remote`.
+  `bundle`, `ls-remote` and `remote`.
 - Ref names, object ids and Git output are opaque data. They never become part of a command, a path or a
   storage key. A ref name with shell metacharacters survives byte for byte.
 

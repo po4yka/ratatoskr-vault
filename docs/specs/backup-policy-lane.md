@@ -17,8 +17,10 @@ runs only when a bus is configured, and a bus without a database is a configurat
 - These commands are terminated, so they are not redelivered, and they write nothing: bytes that do not
   decode, another command type, a producer other than `ratatoskr-github`, a command with a tenant, and a
   value that Vault cannot use. The log names only a class.
-- The size of one message is limited by the broker, by default to 1 MiB. An entry with a source and one user takes about
-  215 bytes, so that is a policy of about 4,800 repositories.
+- The broker limits the size of one message. The configuration of the fleet sets `max_payload: 8MB`, which is 8,388,608
+  bytes. A policy with 3,000 entries of one user and short names measured 216 bytes for each entry, which gives about
+  38,800 repositories. Each more character of a name costs 1 byte and each more user 39 bytes, so an entry with 40 more
+  characters and a second user gives about 28,400.
 - A transient storage failure is a negative acknowledgement with a delay of 2 seconds.
 
 ## From a policy to desired state

@@ -528,12 +528,19 @@ async fn a_fetch_clears_the_locks_and_the_partial_files_of_a_killed_git() {
     .expect("lifecycle");
     let (first, _class, _published) = run_once(&lifecycle, target_id, &source, 500_000).await;
     assert!(first.is_success());
+    // A clone packs its refs. A fetched ref is a file with the name of the branch.
+    git(&["branch", "tmp_fix"], &source);
+    git(&["branch", "objects/tmp_fix"], &source);
+    let (fetched, _class, _published) = run_once(&lifecycle, target_id, &source, 500_000).await;
+    assert!(fetched.is_success());
     let mirror = lifecycle.mirror_path(target_id).expect("mirror path");
     let leftovers = [
         mirror.join("packed-refs.lock"),
         mirror.join("refs/heads/main.lock"),
         mirror.join("objects/pack/tmp_pack_dead"),
+        mirror.join("objects/00/tmp_obj_dead"),
     ];
+    git(&["branch", "-D", "tmp_fix", "objects/tmp_fix"], &source);
     for leftover in &leftovers {
         std::fs::create_dir_all(leftover.parent().expect("a parent")).expect("its directory");
         std::fs::write(leftover, "dead").expect("the leftover");
@@ -542,6 +549,10 @@ async fn a_fetch_clears_the_locks_and_the_partial_files_of_a_killed_git() {
     let (second, class, _published) = run_once(&lifecycle, target_id, &source, 500_000).await;
     assert!(second.is_success(), "{class:?}");
     assert!(leftovers.iter().all(|leftover| !leftover.exists()));
+    let refs = git_stdout(&["show-ref"], &mirror);
+    for branch in ["refs/heads/tmp_fix", "refs/heads/objects/tmp_fix"] {
+        assert!(refs.contains(branch), "a branch is no leftover: {refs}");
+    }
 
     fixture.cleanup().await.expect("cleanup");
     std::fs::remove_dir_all(root).expect("owned scratch cleanup");

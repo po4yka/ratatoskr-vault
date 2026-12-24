@@ -43,15 +43,11 @@ impl Worker {
         }
         let source = self.source(work, &policy).await?;
         let lfs = needs_lfs(&policy.preservation_level);
-        let reservation = self.reservation(work, &policy, lfs).await?;
-        let mut request = MirrorRequest::new(target_id, source.url.clone(), reservation)
-            .with_credentials(source.credentials, source.private);
-        if lfs {
-            request = request.with_lfs();
-        }
-        let outcome = self.lifecycle.run(request).await?;
-        if let Some(class) = outcome.failure_class() {
-            return Err(class.into());
+        let mut outcome = self.transfer(work, &policy, &source, lfs, false).await?;
+        if outcome.has_blocked_refs() {
+            // The refs that the source deleted go only after a checked snapshot has them.
+            self.snapshot_and_check(work, &outcome).await?;
+            outcome = self.transfer(work, &policy, &source, lfs, true).await?;
         }
         self.snapshot_and_check(work, &outcome).await?;
         if policy.include_wiki {
@@ -63,6 +59,30 @@ impl Worker {
                 .await?;
         }
         Ok(WorkEnd::Succeeded { next })
+    }
+
+    async fn transfer(
+        &self,
+        work: &ClaimedWork,
+        policy: &GoverningPolicy,
+        source: &Source,
+        lfs: bool,
+        prune: bool,
+    ) -> Result<LifecycleOutcome, JobFailure> {
+        let reservation = self.reservation(work, policy, lfs).await?;
+        let mut request = MirrorRequest::new(work.target_id, source.url.clone(), reservation)
+            .with_credentials(source.credentials.clone(), source.private);
+        if lfs {
+            request = request.with_lfs();
+        }
+        if prune {
+            request = request.pruning();
+        }
+        let outcome = self.lifecycle.run(request).await?;
+        match outcome.failure_class() {
+            Some(class) => Err(class.into()),
+            None => Ok(outcome),
+        }
     }
 
     /// The address and the credential, or the reason why Vault cannot ask the provider at all.

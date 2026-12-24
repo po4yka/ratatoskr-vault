@@ -94,6 +94,7 @@ pub struct MirrorRequest {
     lfs_enabled: bool,
     credentials: Option<Credentials>,
     needs_credential: bool,
+    prune: bool,
 }
 
 impl MirrorRequest {
@@ -107,6 +108,7 @@ impl MirrorRequest {
             lfs_enabled: false,
             credentials: None,
             needs_credential: false,
+            prune: false,
         }
     }
 
@@ -118,6 +120,15 @@ impl MirrorRequest {
     pub fn with_credentials(mut self, credentials: Option<Credentials>, needed: bool) -> Self {
         self.credentials = credentials;
         self.needs_credential = needed;
+        self
+    }
+
+    /// Lets the fetch remove every ref that the source deleted.
+    ///
+    /// Only for a mirror whose present refs are in a checked snapshot.
+    #[must_use]
+    pub const fn pruning(mut self) -> Self {
+        self.prune = true;
         self
     }
 
@@ -137,6 +148,7 @@ pub struct LifecycleOutcome {
     lfs_required: bool,
     lfs: Option<LfsCollection>,
     lfs_failure_class: Option<&'static str>,
+    refs_blocked: bool,
 }
 
 impl LifecycleOutcome {
@@ -147,7 +159,15 @@ impl LifecycleOutcome {
             lfs_required,
             lfs: None,
             lfs_failure_class: None,
+            refs_blocked: false,
         }
+    }
+
+    /// Whether refs of the source are missing in the mirror, because refs that the source deleted
+    /// block their names. A [pruning](MirrorRequest::pruning) run brings them.
+    #[must_use]
+    pub const fn has_blocked_refs(&self) -> bool {
+        self.refs_blocked
     }
 
     /// The stored run that this outcome belongs to.
@@ -288,11 +308,8 @@ impl MirrorLifecycle {
             let result = MirrorResult::QuotaRefused;
             self.finish(request.target_id, run_id, operation, result)
                 .await?;
-            return Ok(LifecycleOutcome::without_lfs(
-                run_id,
-                result,
-                request.lfs_enabled,
-            ));
+            let lfs_required = request.lfs_enabled;
+            return Ok(LifecycleOutcome::without_lfs(run_id, result, lfs_required));
         }
 
         if let Some(started) = &self.settings.admission_started {
@@ -313,21 +330,25 @@ impl MirrorLifecycle {
             };
             self.finish(request.target_id, run_id, operation, result)
                 .await?;
-            return Ok(LifecycleOutcome::without_lfs(
-                run_id,
-                result,
-                request.lfs_enabled,
-            ));
+            let lfs_required = request.lfs_enabled;
+            return Ok(LifecycleOutcome::without_lfs(run_id, result, lfs_required));
         }
 
+        let mut refs_blocked = false;
         let result = match operation {
             MirrorOperation::InitialClone => {
                 self.clone_and_verify(&request, run_id, &source, cancellation)
                     .await
             }
             MirrorOperation::Fetch => {
-                self.fetch_and_verify(&request, &source, &published, cancellation)
-                    .await
+                self.fetch_and_verify(
+                    &request,
+                    &source,
+                    &published,
+                    cancellation,
+                    &mut refs_blocked,
+                )
+                .await
             }
         };
         let lfs_result = self.collect_lfs(&request, result).await;
@@ -351,6 +372,7 @@ impl MirrorLifecycle {
             lfs_required: request.lfs_enabled,
             lfs,
             lfs_failure_class,
+            refs_blocked,
         })
     }
 
@@ -507,6 +529,7 @@ impl MirrorLifecycle {
         source: &SourceUrl,
         published: &Path,
         cancellation: &mut tokio::sync::watch::Receiver<bool>,
+        refs_blocked: &mut bool,
     ) -> MirrorResult {
         // The lease of the worker makes this run the only writer, so a lock or a partial pack here
         // belongs to a process that died.
@@ -519,19 +542,23 @@ impl MirrorLifecycle {
             return failure.result(MirrorOperation::Fetch);
         }
         let limit = self.admitted_reservation(request);
-        let operation = GitOperation::fetch_all(source);
-        if let Err(failure) = self
-            .transfer(
-                request,
-                published,
-                operation,
-                (published, limit),
-                cancellation,
-            )
+        let operation = if request.prune {
+            GitOperation::fetch_all_and_prune(source)
+        } else {
+            GitOperation::fetch_all(source)
+        };
+        let watched = (published, limit);
+        match self
+            .transfer(request, published, operation, watched, cancellation)
             .await
         {
-            let _ignored = remove_interrupted_files(published);
-            return failure.result(MirrorOperation::Fetch);
+            Ok(()) => {}
+            // Git updated every other ref. The caller preserves the mirror as it is, then prunes.
+            Err(git::GitCallFailure::RefsBlocked) if !request.prune => *refs_blocked = true,
+            Err(failure) => {
+                let _ignored = remove_interrupted_files(published);
+                return failure.result(MirrorOperation::Fetch);
+            }
         }
         match self.integrity_evidence(published, cancellation).await {
             Ok(object_count) => match directory_size(published) {

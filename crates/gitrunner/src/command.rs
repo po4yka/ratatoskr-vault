@@ -147,6 +147,17 @@ impl GitOperation {
         }
     }
 
+    /// `git fetch --prune -- <source> +refs/*:refs/*` — the same, and first remove every ref that
+    /// `source` no longer has. Git frees a name this way that a deleted ref blocks.
+    #[must_use]
+    pub fn fetch_all_and_prune(source: &crate::url::SourceUrl) -> Self {
+        let mut operation = Self::fetch_all(source);
+        operation
+            .arguments
+            .insert(0, std::ffi::OsString::from("--prune"));
+        operation
+    }
+
     /// `git rev-list --all` — every commit reachable from any ref.
     #[must_use]
     pub fn rev_list_all() -> Self {
