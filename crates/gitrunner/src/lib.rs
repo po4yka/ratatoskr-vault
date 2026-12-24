@@ -35,7 +35,7 @@ pub use confine::ConfinedPath;
 pub use credentials::Credentials;
 pub use error::GitRunnerError;
 pub use lfs::{LfsOperation, LfsRunConfig, LfsRunner, LfsRunnerError, LfsTransferMode};
-pub use outcome::RunOutcome;
+pub use outcome::{RemoteFailure, RunOutcome};
 pub use url::SourceUrl;
 pub use wiki::WikiProbeResult;
 
@@ -50,9 +50,40 @@ use tokio::process::Command;
 ///   closed regardless of what the repository or any template configured;
 /// - `core.hooksPath` beats repo config because `-c` has the highest precedence below forced
 ///   command-line flags;
-/// - `protocol.ext.allow=never`-class hardening arrives with the transport work that needs it;
-///   transports are already closed at URL validation time.
-const SAFE_CONFIG_WORDS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+/// - `http.lowSpeed*` ends a transfer that moved less than 1000 bytes per second for 2 minutes, so
+///   a dead connection does not hold its place until the limit of the whole command;
+/// - `*.autoDetach=false` keeps the `gc` that a fetch starts inside the command. A detached one
+///   leaves the process group, escapes the limits, and rewrites packs while a later check reads
+///   them.
+const SAFE_CONFIG_WORDS: [&str; 10] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "http.lowSpeedLimit=1000",
+    "-c",
+    "http.lowSpeedTime=120",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+];
+
+/// Enough output for the refs of a large mirror: about 100 bytes for each of 600 000 refs. A
+/// mirror of a GitHub repository also holds two refs for each pull request.
+pub const REF_LIST_CAP_BYTES: usize = 64 * 1024 * 1024;
+
+/// The slowest rate at which a command may still be useful work: 1 MiB per second.
+const FLOOR_BYTES_PER_SECOND: u64 = 1024 * 1024;
+
+/// The wall-clock limit of a Git command that works on `bytes` of repository data.
+///
+/// 10 minutes plus the time for the data at 1 MiB per second. The rate is far below what the
+/// disk, one core of the host or a home connection reaches, so only a command that hangs meets
+/// the limit, and a small repository that hangs gives its place back within minutes.
+#[must_use]
+pub const fn time_limit_for(bytes: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(600 + bytes / FLOOR_BYTES_PER_SECOND)
+}
 
 /// Static configuration for one runner instance.
 ///
@@ -115,7 +146,7 @@ impl GitRunner {
     /// Builds the full argument vector: safe config overrides, then optional credential-helper
     /// wiring, then the subcommand and its typed arguments.
     ///
-    /// The helper value is a single `-c credential.helper=<helper> <secret-file>` pair; Git
+    /// The helper value is a single `-c credential.<origin>.helper=<helper> <secret-file>` pair; Git
     /// word-splits it and execvp's it directly without a shell. `staged_secret` is `None` for
     /// previews (placeholder substituted) and the real owner-only file at run time.
     fn command_words(
@@ -133,7 +164,13 @@ impl GitRunner {
                 || std::ffi::OsString::from("<staged-secret>"),
                 |path| path.as_os_str().to_os_string(),
             );
-            let mut helper_value = std::ffi::OsString::from("credential.helper=");
+            // Scoped to the host of the source: after a redirect Git asks for another host, and
+            // the helper must not answer.
+            let scope = op.source().map_or_else(
+                || "credential.helper=".to_owned(),
+                |source| format!("credential.{}.helper=", source.origin()),
+            );
+            let mut helper_value = std::ffi::OsString::from(scope);
             helper_value.push(helper);
             helper_value.push(std::ffi::OsString::from(" "));
             helper_value.push(secret);
@@ -197,6 +234,7 @@ impl GitRunner {
                 .parent()
                 .unwrap_or(Path::new("/usr/bin")),
             &self.config.run_home,
+            op.source().map_or("file", SourceUrl::transport),
         );
 
         command

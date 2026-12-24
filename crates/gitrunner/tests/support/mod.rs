@@ -121,3 +121,18 @@ pub(crate) fn probe_runner(
         credential_helper: working_directory.join("no-helper"),
     })
 }
+
+/// Builds a probe runner that may fetch, for assertions about source-dependent settings.
+#[allow(dead_code, reason = "not every test binary drives the probe")]
+pub(crate) fn fetch_probe_runner(working_directory: &Path) -> GitRunner {
+    GitRunner::new(RunConfig {
+        git_binary: probe_exe(),
+        allowed: vec![Subcommand::Fetch],
+        working_directory: working_directory.to_path_buf(),
+        run_home: working_directory.join("home"),
+        deadline: std::time::Duration::from_secs(10),
+        stdout_cap_bytes: 256 * 1024,
+        stderr_cap_bytes: 128 * 1024,
+        credential_helper: working_directory.join("no-helper"),
+    })
+}

@@ -75,8 +75,25 @@ impl SourceUrl {
         Self::parse(&format!("{base}.wiki.git"))
     }
 
+    /// The one transport Git may use for this source.
+    pub(crate) fn transport(&self) -> &'static str {
+        if self.is_file() { "file" } else { "https" }
+    }
+
+    /// `scheme://host[:port]` without user information, the scope of a credential.
+    pub(crate) fn origin(&self) -> String {
+        let rest = self.0.split_once("://").map_or("", |(_scheme, rest)| rest);
+        let authority = rest.split('/').next().unwrap_or_default();
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_user, host)| host);
+        format!("{}://{host}", self.transport())
+    }
+
     pub(crate) fn is_file(&self) -> bool {
-        self.0.starts_with("file://")
+        self.0
+            .get(..7)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
     }
 }
 

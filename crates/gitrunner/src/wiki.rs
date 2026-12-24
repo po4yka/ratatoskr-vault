@@ -26,10 +26,13 @@ pub enum WikiProbeResult {
 
 impl crate::GitRunner {
     /// Probes the sibling wiki without treating an unclassified failure as absence.
+    ///
+    /// `credentials` are those that reach the parent repository, when it needs any.
     pub async fn probe_wiki(
         &self,
         parent: &crate::SourceUrl,
         parent_access_verified: bool,
+        credentials: Option<crate::Credentials>,
     ) -> WikiProbeResult {
         let sibling = match parent.wiki_sibling() {
             Ok(sibling) => sibling,
@@ -39,7 +42,11 @@ impl crate::GitRunner {
                 };
             }
         };
-        let outcome = match self.run(&crate::GitOperation::ls_remote(&sibling)).await {
+        let mut operation = crate::GitOperation::ls_remote(&sibling);
+        if let Some(credentials) = credentials {
+            operation = operation.with_credentials(credentials);
+        }
+        let outcome = match self.run(&operation).await {
             Ok(outcome) => outcome,
             Err(crate::GitRunnerError::Timeout { .. }) => return WikiProbeResult::TimedOut,
             Err(error) => {

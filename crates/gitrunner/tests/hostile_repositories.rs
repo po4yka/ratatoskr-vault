@@ -230,6 +230,14 @@ async fn large_object_repository_verifies_within_bounds() {
     // pattern is incompressible.
     let source_objects = rev_list_all_objects(fixture.source.clone()).await;
     let mirrored_objects = rev_list_all_objects(destination.as_path().to_path_buf()).await;
+    let counted = runner_for(fixture.source.clone(), &[Subcommand::RevList])
+        .run(&GitOperation::count_all_objects())
+        .await
+        .expect("the count runs");
+    assert_eq!(
+        String::from_utf8_lossy(&counted.stdout).trim(),
+        source_objects.len().to_string()
+    );
     assert_eq!(
         source_objects, mirrored_objects,
         "the mirrored object set differs from the source"

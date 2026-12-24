@@ -43,7 +43,7 @@ async fn wiki_probe_distinguishes_present_absent_auth_timeout_and_other_failure(
         500,
     );
     assert_eq!(
-        present_runner.probe_wiki(&present_source, true).await,
+        present_runner.probe_wiki(&present_source, true, None).await,
         WikiProbeResult::Present { ref_count: 1 }
     );
 
@@ -53,7 +53,7 @@ async fn wiki_probe_distinguishes_present_absent_auth_timeout_and_other_failure(
         500,
     );
     assert_eq!(
-        absent_runner.probe_wiki(&absent_source, true).await,
+        absent_runner.probe_wiki(&absent_source, true, None).await,
         WikiProbeResult::Absent
     );
 
@@ -63,14 +63,14 @@ async fn wiki_probe_distinguishes_present_absent_auth_timeout_and_other_failure(
         500,
     );
     assert!(matches!(
-        auth_runner.probe_wiki(&auth_source, true).await,
+        auth_runner.probe_wiki(&auth_source, true, None).await,
         WikiProbeResult::AuthenticationFailed { .. }
     ));
 
     let (_timeout_root, timeout_runner, timeout_source) =
         probe_case("wiki-timeout", "mode: hang\n", 50);
     assert_eq!(
-        timeout_runner.probe_wiki(&timeout_source, true).await,
+        timeout_runner.probe_wiki(&timeout_source, true, None).await,
         WikiProbeResult::TimedOut
     );
 
@@ -80,7 +80,7 @@ async fn wiki_probe_distinguishes_present_absent_auth_timeout_and_other_failure(
         500,
     );
     assert!(matches!(
-        failure_runner.probe_wiki(&failure_source, true).await,
+        failure_runner.probe_wiki(&failure_source, true, None).await,
         WikiProbeResult::OtherFailure { .. }
     ));
 

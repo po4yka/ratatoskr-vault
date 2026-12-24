@@ -220,3 +220,54 @@ async fn clean_completion_reports_structured_evidence() {
         "the measured duration must not be the zero placeholder"
     );
 }
+
+/// Git may use exactly the transport of the validated source: a redirect or an alternate cannot
+/// turn an `https` fetch into a read of a local file.
+#[tokio::test]
+async fn the_transport_of_the_source_is_the_only_one_git_may_use() {
+    for (source, expected) in [
+        ("https://example.com/repo.git", "GIT_ALLOW_PROTOCOL=https"),
+        ("file:///srv/repo.git", "GIT_ALLOW_PROTOCOL=file"),
+    ] {
+        let root = support::TempRoot::new("transport");
+        support::instruct_probe(root.path(), "mode: env\n");
+        let runner = support::fetch_probe_runner(root.path());
+        let source = ratatoskr_vault_gitrunner::SourceUrl::parse(source).expect("fixture URL");
+
+        let outcome = runner
+            .run(&GitOperation::fetch_all(&source))
+            .await
+            .expect("the probe runs");
+
+        let text = String::from_utf8_lossy(&outcome.stdout);
+        assert!(text.lines().any(|line| line == expected), "{text}");
+    }
+}
+
+/// A stalled transfer ends long before the limit of the whole command, and no `git gc` outlives
+/// the command that started it.
+#[test]
+fn every_command_stops_a_stalled_transfer_and_keeps_gc_in_the_foreground() {
+    let root = support::TempRoot::new("safe-config");
+    let words = support::fetch_probe_runner(root.path()).command_preview(&GitOperation::version());
+    for setting in [
+        "http.lowSpeedLimit=1000",
+        "http.lowSpeedTime=120",
+        "gc.autoDetach=false",
+        "maintenance.autoDetach=false",
+    ] {
+        assert!(words.iter().any(|word| word == setting), "{words:?}");
+    }
+}
+
+#[test]
+fn the_time_limit_follows_the_size() {
+    use ratatoskr_vault_gitrunner::time_limit_for;
+    use std::time::Duration;
+
+    assert_eq!(time_limit_for(0), Duration::from_mins(10));
+    assert_eq!(
+        time_limit_for(10 * 1024 * 1024 * 1024),
+        Duration::from_mins(10) + Duration::from_secs(10 * 1024)
+    );
+}

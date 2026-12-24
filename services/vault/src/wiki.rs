@@ -64,7 +64,7 @@ impl WikiCoordinator {
         let parent = SourceUrl::parse(parent_source).map_err(|_| VaultError::InvalidDelivery {
             field: "source_url",
         })?;
-        match self.probe_runner.probe_wiki(&parent, true).await {
+        match self.probe_runner.probe_wiki(&parent, true, None).await {
             WikiProbeResult::Present { .. } => {
                 let sibling = parent
                     .wiki_sibling()

@@ -13,12 +13,18 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// Credential material for one operation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Credentials {
     /// The identity presented to the remote.
     pub username: String,
     /// The secret presented to the remote; never logged, never passed as text.
     pub password: String,
+}
+
+impl core::fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("Credentials([redacted])")
+    }
 }
 
 impl Credentials {

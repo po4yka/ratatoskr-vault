@@ -70,6 +70,9 @@ impl Subcommand {
 pub struct GitOperation {
     subcommand: Subcommand,
     arguments: Vec<std::ffi::OsString>,
+    /// The remote this operation contacts. It decides the transport Git may use and the one host
+    /// the credential helper answers for.
+    source: Option<crate::SourceUrl>,
     credentials: Option<crate::credentials::Credentials>,
 }
 
@@ -92,6 +95,11 @@ impl GitOperation {
         self.credentials = Some(credentials);
         self
     }
+
+    pub(crate) const fn source(&self) -> Option<&crate::SourceUrl> {
+        self.source.as_ref()
+    }
+
     pub(crate) const fn credentials(&self) -> Option<&crate::credentials::Credentials> {
         self.credentials.as_ref()
     }
@@ -102,6 +110,7 @@ impl GitOperation {
         Self {
             subcommand: Subcommand::Version,
             arguments: Vec::new(),
+            source: None,
             credentials: None,
         }
     }
@@ -112,6 +121,7 @@ impl GitOperation {
         Self {
             subcommand: Subcommand::Fsck,
             arguments: vec![std::ffi::OsString::from("--full")],
+            source: None,
             credentials: None,
         }
     }
@@ -125,6 +135,7 @@ impl GitOperation {
                 std::ffi::OsString::from(source.as_str()),
                 std::ffi::OsString::from("+refs/*:refs/*"),
             ],
+            source: Some(source.clone()),
             credentials: None,
         }
     }
@@ -135,6 +146,7 @@ impl GitOperation {
         Self {
             subcommand: Subcommand::RevList,
             arguments: vec![std::ffi::OsString::from("--all")],
+            source: None,
             credentials: None,
         }
     }
@@ -148,6 +160,24 @@ impl GitOperation {
                 std::ffi::OsString::from("--objects"),
                 std::ffi::OsString::from("--all"),
             ],
+            source: None,
+            credentials: None,
+        }
+    }
+
+    /// `git rev-list --count --objects --all` — how many objects are reachable, as one number.
+    ///
+    /// The list itself has no useful output cap: it grows with the repository.
+    #[must_use]
+    pub fn count_all_objects() -> Self {
+        Self {
+            subcommand: Subcommand::RevList,
+            arguments: vec![
+                std::ffi::OsString::from("--count"),
+                std::ffi::OsString::from("--objects"),
+                std::ffi::OsString::from("--all"),
+            ],
+            source: None,
             credentials: None,
         }
     }
@@ -168,6 +198,7 @@ impl GitOperation {
                 std::ffi::OsString::from(source.as_str()),
                 destination.as_path().as_os_str().to_os_string(),
             ],
+            source: Some(source.clone()),
             credentials: None,
         }
     }
@@ -178,6 +209,7 @@ impl GitOperation {
         Self {
             subcommand: Subcommand::ShowRef,
             arguments: Vec::new(),
+            source: None,
             credentials: None,
         }
     }
@@ -192,6 +224,7 @@ impl GitOperation {
                 destination.as_path().as_os_str().to_os_string(),
                 std::ffi::OsString::from("--all"),
             ],
+            source: None,
             credentials: None,
         }
     }
@@ -202,6 +235,7 @@ impl GitOperation {
         Self {
             subcommand: Subcommand::Init,
             arguments: vec![std::ffi::OsString::from("--bare")],
+            source: None,
             credentials: None,
         }
     }
@@ -215,6 +249,7 @@ impl GitOperation {
                 std::ffi::OsString::from("verify"),
                 bundle.as_path().as_os_str().to_os_string(),
             ],
+            source: None,
             credentials: None,
         }
     }
@@ -228,6 +263,7 @@ impl GitOperation {
                 bundle.as_path().as_os_str().to_os_string(),
                 std::ffi::OsString::from("+refs/*:refs/*"),
             ],
+            source: None,
             credentials: None,
         }
     }
@@ -238,6 +274,7 @@ impl GitOperation {
         Self {
             subcommand: Subcommand::LsRemote,
             arguments: vec![std::ffi::OsString::from(source.as_str())],
+            source: Some(source.clone()),
             credentials: None,
         }
     }
