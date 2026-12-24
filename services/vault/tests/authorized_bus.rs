@@ -52,6 +52,7 @@ const EXPECTED_STANZA: &str = r#"
         publish: {
             allow: [
                 "evt.vault.backup_policy.acknowledged.v1",
+                "evt.platform.notification.raised.v1",
                 "$JS.API.CONSUMER.INFO.ratatoskr_commands.ratatoskr_vault_backup_policy",
                 "$JS.API.CONSUMER.MSG.NEXT.ratatoskr_commands.ratatoskr_vault_backup_policy",
                 "$JS.ACK.ratatoskr_commands.ratatoskr_vault_backup_policy.>",

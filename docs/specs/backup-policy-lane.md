@@ -70,9 +70,10 @@ deliveries and changes no target.
 ## Identity and deployment files
 
 - `deploy/nats/identity.conf` is the VAULT part of the reviewed broker ACL. It allows a publish only to the
-  subject of the answer and to the `INFO`, `MSG.NEXT` and `ACK` subjects of
-  `ratatoskr_vault_backup_policy`, and a subscription only to `_INBOX_vault.>`. The lane connects with the
-  inbox prefix `_INBOX_vault`. Any other `evt.*` subject and any other durable are refused.
+  subject of the answer, to `evt.platform.notification.raised.v1`, and to the `INFO`, `MSG.NEXT` and `ACK`
+  subjects of `ratatoskr_vault_backup_policy`, and a subscription only to `_INBOX_vault.>`. Vault publishes
+  no notification: nothing uses that right yet. The lane connects with the inbox prefix `_INBOX_vault`. Any
+  other `evt.*` subject and any other durable are refused.
 - `deploy/systemd/vault.conf.example` sets the admin listener `127.0.0.1:9570`, the bus URL
   `nats://127.0.0.1:4222`, `RATATOSKR__BUS__NKEY_SEED_PATH` as `/etc/ratatoskr/vault.nkey`, and the database
   URL `postgres://ratatoskr_vault:CHANGE-ME@127.0.0.1:5432/ratatoskr`. A test loads the file through the
