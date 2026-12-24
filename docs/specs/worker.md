@@ -42,7 +42,8 @@ to it.
 - A source that is gone keeps its mirror and its snapshots, and its checks, copies and drills go on.
 - A repository that the policy no longer names is `excluded`: no task runs for it, and nothing is deleted.
 - Known limit: when every commit of a repository was replaced, Vault cannot tell a forced push from another repository
-  that took the name. It takes the new refs and builds a new snapshot. The earlier snapshots stay.
+  that took the name. It takes the new refs and builds a new snapshot. The earlier snapshots go by the
+  [retention rules](retention-deletion.md) then, like all others.
 
 ## Health
 
@@ -62,7 +63,6 @@ transaction that ends a task.
   `degraded` with `vault.storage.quota_exceeded`, and the other targets go on.
 - A snapshot counts as large as its mirror against `RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES`, and a drill as large as the
   snapshot against the scratch budget, twice that from a replica.
-
 - A clone, a fetch and a new snapshot also look at the free space of the disk, before they start. Less
   `RATATOSKR__MIRROR__MIN_FREE_BYTES` it must hold the reservation of the run, which becomes smaller down to 256 MiB
   first, or twice the size of the mirror for a snapshot, because a new bundle is on the disk twice until it is published.
@@ -73,7 +73,6 @@ transaction that ends a task.
 
 - A deletion that fails on this host has the class `vault.dependency.unavailable`, and one that fails at a replica
   target `vault.remote.unavailable`. The next run goes on where it stopped.
-
 - A failure is stored with its class, the number of failures in a row and the time of the first one. It delays only its
   own target and task.
 - A transient class retries after 1 minute, then twice as long each time, up to 6 hours. Every other class needs a

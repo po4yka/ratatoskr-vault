@@ -60,6 +60,13 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
             _ => None,
         };
         // The worker reads its work from the database, so it also runs while the bus is down.
+        if let Some((needed_bytes, budget_bytes)) = config.snapshot_budget_shortfall() {
+            tracing::warn!(
+                needed_bytes,
+                budget_bytes,
+                "the snapshot budget is too small for all mirrors when every repository changes"
+            );
+        }
         let worker = WorkerSettings::from_config(config)
             .zip(database.clone())
             .map(|(settings, database)| worker::start(database, settings, health, window));

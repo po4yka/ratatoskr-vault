@@ -19,10 +19,10 @@ The first rule that applies decides:
 | It is the newest one that an enabled replica target holds completely | `protected_last_copy` |
 | None of these | `eligible_ordinary` |
 
-- The defaults are 3 restorable snapshots for each mirror, a minimum age of 1 day and a grace of 7 days. The
+- The defaults are 2 restorable snapshots for each mirror, a minimum age of 1 day and a grace of 7 days. The
   [configuration](configuration.md) changes them.
 - A snapshot is restorable when its last check and its last restore drill passed. Drills run on the newest snapshot, by
-  the example configuration once a week, so the 3 kept ones of a repository that changes daily reach back 3 weeks.
+  the example configuration once a week, so the 2 kept ones of a repository that changes daily reach back 2 weeks.
 - Only restorable snapshots fill the kept places, so newer failed attempts never push out the last restorable
   one. At least one is always kept.
 - The same snapshots, policy, pins, target state and evaluation time give the same decision in any input order.
@@ -104,17 +104,18 @@ The first rule that applies decides:
 Every snapshot is a full bundle, as large as its mirror. A repository takes this many of them at most, with a drill each
 week (calculated, not measured):
 
-| Changes | Age 1 day, grace 7 days, 3 kept (default) | Age 30 days, grace 30 days, 3 kept |
-| --- | --- | --- |
-| Hourly, with the cadence `eager` | 195 | 1440 |
-| Daily | 11 | 60 |
-| Weekly | 4 | 9 |
-| Never | 1 | 1 |
+| Changes | 2 kept (default) | 3 kept | 2 kept, but age and grace 30 days |
+| --- | --- | --- | --- |
+| Hourly, with the cadence `eager` | 194 | 195 | 1440 |
+| Daily | 10 | 11 | 60 |
+| Weekly | 3 | 4 | 9 |
+| Every 20 days | 3 | 4 | 4 |
+| Never | 1 | 1 | 1 |
 
-- With 100 GiB of mirrors of which the same 5 % change daily, that is 150 GiB instead of 395 GiB. With 200 GiB of
-  mirrors it is 300 GiB instead of 790 GiB.
-- When another 5 % changes each day, every repository keeps 4 bundles in the end: 400 GiB for 100 GiB of mirrors. No
-  window helps there, only a smaller `KEEP_LAST_RESTORABLE`: with 1 it is 200 GiB.
+- The rule of thumb is the number of kept ones plus 1, times the size of all mirrors, because most repositories change
+  from time to time: 180 GiB for 60 GiB of mirrors. The rest of the budget is for those that change daily.
+- When only the same 5 % change daily, 60 GiB of mirrors need 87 GiB.
+- When less than the rule of thumb is configured, the worker says so at its start and runs.
 - When the budget of the snapshots is full, new snapshots fail with `vault.storage.quota_exceeded`. The kept ones stay.
 
 ## Audit

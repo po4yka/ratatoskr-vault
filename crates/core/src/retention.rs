@@ -20,7 +20,7 @@ pub struct RetentionPolicy {
 /// Every snapshot is a full bundle, so these windows decide how often the disk holds a repository
 /// that changes each day (docs/specs/retention-deletion.md has the numbers).
 pub const DEFAULT_RETENTION_POLICY: RetentionPolicy = RetentionPolicy {
-    keep_last_restorable: 3,
+    keep_last_restorable: 2,
     minimum_age_seconds: 86_400,
     grace_seconds: 604_800,
 };

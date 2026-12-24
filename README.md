@@ -256,7 +256,7 @@ Target `pinned=true` blocks automatic withdrawal. Snapshot pins are durable, sou
 `operator` or `user` records; either source exempts the snapshot from scheduled retention, quota
 pressure, tombstoned deletion, and stage claims until that exact pin is revoked.
 
-The default policy keeps the newest three restorable snapshots per mirror, applies a one-day
+The default policy keeps the newest two restorable snapshots per mirror, applies a one-day
 minimum-age floor, and gives every deletion intent a fixed seven-day grace window. A target that left
 the policy has a fixed 30-day grace, and nothing runs its deletion yet. Persisted policy
 bounds are keep-N `1..=1,000,000`, age `0..=315,360,000` seconds, and grace

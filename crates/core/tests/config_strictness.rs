@@ -522,6 +522,26 @@ fn unusable_git_and_snapshot_settings_are_refused_by_name() {
     }
 }
 
+/// Every repository that changes from time to time ends at one full bundle more than the kept ones.
+#[test]
+fn a_snapshot_budget_below_the_rule_of_thumb_is_told_with_both_numbers() {
+    let mirrors = 60 * 1024;
+    let shortfall = |snapshots: u64, keep: u32| {
+        let mut config = storage_config(("mirror.global_max_bytes", "61440")).expect("valid");
+        config.retention.keep_last_restorable = keep;
+        config
+            .snapshots
+            .as_mut()
+            .expect("the section")
+            .global_max_bytes = snapshots;
+        config.snapshot_budget_shortfall()
+    };
+    assert_eq!(shortfall(3 * mirrors, 2), None);
+    let needed = 3 * mirrors;
+    assert_eq!(shortfall(needed - 1, 2), Some((needed, needed - 1)));
+    assert_eq!(shortfall(needed, 3), Some((4 * mirrors, needed)));
+}
+
 #[test]
 fn the_token_is_in_no_rendering_of_the_configuration() {
     let config = storage_config(("git.github_token", "fixture-token")).expect("a valid token");

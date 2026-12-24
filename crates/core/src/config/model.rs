@@ -85,6 +85,18 @@ pub struct BusConfig {
 }
 
 impl VaultConfig {
+    /// The bytes that the snapshots of all mirrors need when every repository changes from time to
+    /// time, and the configured budget, when the budget is the smaller one. Each repository then
+    /// holds the kept full bundles and the newest one.
+    #[must_use]
+    pub fn snapshot_budget_shortfall(&self) -> Option<(u64, u64)> {
+        let mirrors = self.mirror.as_ref()?.global_max_bytes;
+        let budget = self.snapshots.as_ref()?.global_max_bytes;
+        let bundles = u64::from(self.retention.keep_last_restorable).saturating_add(1);
+        let needed = bundles.saturating_mul(mirrors);
+        (needed > budget).then_some((needed, budget))
+    }
+
     /// The built-in defaults. The ONLY place a default value is written, and the source of the
     /// table in `.env.example`.
     #[must_use]
@@ -107,7 +119,7 @@ impl VaultConfig {
             },
             snapshots: None,
             retention: RetentionConfig {
-                keep_last_restorable: 3,
+                keep_last_restorable: 2,
                 minimum_age_seconds: DEFAULT_RETENTION_POLICY.minimum_age_seconds,
                 grace_seconds: DEFAULT_RETENTION_POLICY.grace_seconds,
             },

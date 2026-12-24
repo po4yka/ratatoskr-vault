@@ -529,7 +529,7 @@ The optional `restore-verifier` tool can run without the main Vault service, usi
 - successful replacement snapshot;
 - last restore verification.
 
-The implemented default keeps three newest restorable snapshots per mirror, protects snapshots
+The implemented default keeps the two newest restorable snapshots per mirror, protects snapshots
 younger than one day, and fixes a grace deadline of seven days when a deletion plan is created. A target
 that left the policy has 30 days. Selection
 orders equal timestamps by snapshot UUID. Active `operator` and `user` snapshot pins take

@@ -68,7 +68,7 @@ The `SNAPSHOTS__` section needs the mirror section.
 
 The [retention rules](retention-deletion.md) say what these windows do and how much space they cost.
 
-- `RETENTION__KEEP_LAST_RESTORABLE` is 1 to 1000000, by default 3.
+- `RETENTION__KEEP_LAST_RESTORABLE` is 1 to 1000000, by default 2.
 - `RETENTION__MINIMUM_AGE_SECONDS` is 0 to 315360000, by default 86400 (1 day).
 - `RETENTION__GRACE_SECONDS` is 1 to 315360000, by default 604800 (7 days). A plan keeps the grace that it started with.
 
@@ -78,8 +78,11 @@ The [retention rules](retention-deletion.md) say what these windows do and how m
   last line, because no backup is made then. The operator must keep the sum of
   `MIRROR__GLOBAL_MAX_BYTES`, `SNAPSHOTS__GLOBAL_MAX_BYTES` and `VERIFICATION__SCRATCH_BYTE_BUDGET` below the size of the
   disk, with room for everything else on it. No start check compares them.
-- `.env.example` has 100 GiB, 160 GiB and 20 GiB, which leaves about 165 GB of a 466 GB disk. A new bundle is on the disk
+- `.env.example` has 60 GiB, 200 GiB and 20 GiB, which leaves about 165 GB of a 466 GB disk. A new bundle is on the disk
   twice until it is published, at most `SNAPSHOTS__MAX_BUNDLE_BYTES` for each running job.
+- Rule of thumb: `SNAPSHOTS__GLOBAL_MAX_BYTES` needs `KEEP_LAST_RESTORABLE` plus 1 times `MIRROR__GLOBAL_MAX_BYTES`,
+  because every repository that changes from time to time ends at that many full bundles. With less, the worker logs one
+  warning with both numbers at its start and runs. When that budget is full, new snapshots of all repositories fail.
 
 ## Git LFS
 
