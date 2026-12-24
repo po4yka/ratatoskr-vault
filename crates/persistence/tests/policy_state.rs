@@ -9,7 +9,7 @@
     reason = "assertions in a test binary"
 )]
 
-use ratatoskr_vault_core::delivery::ValidatedDelivery;
+use ratatoskr_vault_core::delivery::{RepositoryFacts, ValidatedDelivery};
 use ratatoskr_vault_core::target_state::TargetStatus;
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use ratatoskr_vault_persistence::{PolicyCommandOutcome, PolicyDecisionRecord, RecordedDecision};
@@ -36,9 +36,9 @@ fn delivery(level: &str, revision: u64) -> ValidatedDelivery {
         include_wiki: None,
         include_releases: None,
         include_issues: None,
-        offsite_required: None,
         correlation_id: format!("backup_policy:{revision}"),
         policy_revision: Some(revision),
+        repository: RepositoryFacts::default(),
     }
 }
 

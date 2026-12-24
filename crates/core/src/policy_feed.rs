@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 
 use ratatoskr_backup_contracts::{
-    DesiredBackupPolicy, PolicyAcknowledged, PolicyOutcome, PolicyRejectionCode,
-    PolicyRejectionReason,
+    DesiredBackupPolicy, MirrorCadence, PolicyAcknowledged, PolicyOutcome, PolicyRejectionCode,
+    PolicyRejectionReason, RepositoryBackupEntry,
 };
 use ratatoskr_event_envelope::{
     CommandEnvelope, EnvelopeSchemaVersion, EventEnvelope, EventPayload as _, ProducerName,
@@ -16,7 +16,9 @@ use ratatoskr_event_envelope::{
 use ratatoskr_identifiers::{EntityRef, EventId, Extensions, WireTimestamp};
 use uuid::Uuid;
 
-use crate::delivery::{DesiredStateDelivery, IncomingDelivery};
+use crate::delivery::{
+    Cadence, DesiredStateDelivery, IncomingDelivery, RepositoryFacts, RepositorySource,
+};
 
 /// The inbox source label of the policy lane.
 pub const POLICY_SOURCE: &str = "github-policy";
@@ -57,21 +59,26 @@ pub fn deliveries_for_policy(
         });
     }
 
-    let wanted: Vec<String> = policy
+    let wanted: Vec<(String, RepositoryFacts)> = policy
         .repositories
         .iter()
-        .map(|entry| entry.repository_ref.to_wire())
+        .map(|entry| (entry.repository_ref.to_wire(), facts(entry)))
         .collect();
-    let kept: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    let kept: HashSet<&str> = wanted
+        .iter()
+        .map(|(reference, _facts)| reference.as_str())
+        .collect();
     let dropped = previously_governed
         .iter()
         .filter(|reference| !kept.contains(reference.as_str()));
 
+    let version = policy.policy_version;
     let mirrored = wanted
         .iter()
-        .map(|reference| delivery(command_id, policy.policy_version, reference, MIRRORED));
+        .map(|(reference, facts)| delivery(command_id, version, reference, MIRRORED, facts));
+    let nothing = RepositoryFacts::default();
     let withdrawn =
-        dropped.map(|reference| delivery(command_id, policy.policy_version, reference, WITHDRAWN));
+        dropped.map(|reference| delivery(command_id, version, reference, WITHDRAWN, &nothing));
     Ok(mirrored.chain(withdrawn).collect())
 }
 
@@ -81,12 +88,32 @@ const MIRRORED: &str = "git_mirror";
 /// The preservation level of a previously governed repository the document no longer names.
 const WITHDRAWN: &str = "none";
 
+/// What the document says about the repository of one entry.
+///
+/// An entry without a source stays unknown, and Vault reports it instead of guessing an address.
+fn facts(entry: &RepositoryBackupEntry) -> RepositoryFacts {
+    RepositoryFacts {
+        source: entry.source.as_ref().map(|source| RepositorySource {
+            owner: source.owner.as_str().to_owned(),
+            name: source.name.as_str().to_owned(),
+        }),
+        cadence: match entry.mirror_cadence {
+            MirrorCadence::Eager => Cadence::Eager,
+            MirrorCadence::Weekly => Cadence::Weekly,
+            _ => Cadence::Daily,
+        },
+        size_hint_bytes: entry.size_hint_bytes,
+        user_ids: entry.user_ids.iter().map(|user| user.0).collect(),
+    }
+}
+
 /// One delivery for `repository_ref` at `preservation_level`.
 fn delivery(
     command_id: Uuid,
     policy_version: u64,
     repository_ref: &str,
     preservation_level: &str,
+    repository: &RepositoryFacts,
 ) -> IncomingDelivery {
     IncomingDelivery {
         provider: PROVIDER.to_owned(),
@@ -99,9 +126,9 @@ fn delivery(
             include_wiki: None,
             include_releases: None,
             include_issues: None,
-            offsite_required: None,
             correlation_id: format!("backup_policy:{policy_version}"),
             policy_revision: Some(policy_version),
+            repository: repository.clone(),
         },
     }
 }

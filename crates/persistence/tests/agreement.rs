@@ -60,7 +60,7 @@ async fn application_and_database_transitions_agree() {
 
             let accepted = fixture
                 .database
-                .set_target_status(target_id, to)
+                .set_target_status(target_id, to, None)
                 .await
                 .is_ok();
             // The full machine model: same-status writes are annotations the schema always

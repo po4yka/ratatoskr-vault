@@ -91,7 +91,7 @@ impl RetentionWorker {
         );
         if plan.tombstone_id.is_some() && plan.status == "planned" {
             self.database
-                .set_target_status(plan.target_id, TargetStatus::Deleting)
+                .set_target_status(plan.target_id, TargetStatus::Deleting, None)
                 .await
                 .map_err(|_| ())?;
         }

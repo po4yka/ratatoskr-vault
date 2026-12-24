@@ -3,6 +3,7 @@
 ## Owned schema: `git_vault.*`
 
 - `targets`, `desired_state_revisions`, source references, pin/retention/status.
+- `target_users`, who may see a target, and `target_work`, what is due and what failed.
 - `mirrors`, `sync_runs`, `mirror_lifecycle_runs`, `mirror_quota_reservations`.
 - `snapshots`, `snapshot_artifacts`, `lfs_snapshot_objects`, `manifests`, `snapshot_pins`.
 - `integrity_checks`, `restore_drills`, comparison results and SLA status.

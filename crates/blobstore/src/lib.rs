@@ -101,6 +101,27 @@ impl LocalBlobStore {
         Ok(Self { root, max_bytes })
     }
 
+    /// Removes the temporary files of publications that never ended. Only the one process that
+    /// publishes here may call this, before it publishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlobStoreError::Io`] when the store cannot be listed or a file cannot be removed.
+    pub fn remove_unfinished(&self) -> Result<(), BlobStoreError> {
+        fn sweep(directory: &Path) -> Result<(), std::io::Error> {
+            for entry in std::fs::read_dir(directory)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    sweep(&entry.path())?;
+                } else if entry.file_name().to_string_lossy().starts_with(".publish-") {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        }
+        Ok(sweep(&self.root)?)
+    }
+
     /// Publishes an expected reference from an owned source file.
     ///
     /// The source must be a Vault-owned regular file. The reference supplies the expected digest

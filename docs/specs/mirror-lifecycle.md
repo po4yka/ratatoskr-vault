@@ -1,7 +1,7 @@
 # Mirror lifecycle
 
-How Vault creates and refreshes a bare Git mirror inside a storage budget, and what it records. The workflow
-exists as a library with tests. The binary does not schedule it yet, so no enrolled target is mirrored today.
+How Vault creates and refreshes a bare Git mirror inside a storage budget, and what it records. The
+[worker](worker.md) says when this happens.
 
 ## Clone and fetch
 
@@ -13,7 +13,19 @@ exists as a library with tests. The binary does not schedule it yet, so no enrol
   later.
 - One target has one operation at a time, and at most four operations run together, clones and fetches of
   repositories and wikis. The next one waits and starts no Git process.
-- A Git command has a deadline of 1 minute and may write at most 64 KiB to each output stream.
+- The time limit of a Git command follows the size, see [Git execution](git-execution.md). A list of refs may be 64 MiB
+  long and an error text 1 MiB.
+- Vault measures the directory every 2 seconds during a clone or a fetch, and once after it. A run that grows over its
+  reservation is stopped as `quota_refused`, and a clone then leaves nothing.
+- A fetch first removes what a killed Git left in the mirror: every `*.lock` file, and the `tmp_*` files under
+  `objects/`. A ref can have a name with `tmp_`, and it is not touched.
+- A ref that the source deleted stays in the mirror and in the next snapshots.
+- It goes only when it blocks a new ref, because Git cannot hold `a` and `a/b` together. The fetch then brings all other
+  refs, and this run counts as a success. Vault builds a snapshot of the mirror unless the latest one has the same refs
+  and passed its check. After the check passed, a second fetch with `--prune` removes every ref that the source no longer
+  has and brings the blocked ones. When the snapshot or its check fails, nothing is removed.
+- When the directory of a known mirror is missing, the target becomes `degraded` with `vault.mirror.corrupt` and is
+  cloned again.
 
 ## Storage budget
 
@@ -36,7 +48,9 @@ exists as a library with tests. The binary does not schedule it yet, so no enrol
 
 ## Checks after each operation
 
-- Vault runs a full `git fsck` and counts refs and objects. Zero refs or zero objects count as a failure.
+- Vault runs a full `git fsck` and counts refs and objects. A repository without a ref is `vault.source.unsupported`:
+  there is nothing to preserve yet.
+- A check that Git could not finish says nothing about the mirror. It is a failed run, not `integrity_failed`.
 - A pass records the kind of operation, the object count, the bytes and the integrity result.
 - A failure ends the run as `integrity_failed` with diagnostics and makes the target `degraded`. The last
   successful size and fetch time stay.

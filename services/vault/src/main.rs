@@ -1,9 +1,9 @@
 //! The `ratatoskr-vault` deployable.
 //!
-//! Typed configuration, telemetry, the admin plane, the `git_vault` schema, and, when a bus is
-//! configured, the policy lane (XR-021): the consumer of GitHub's desired backup policy and the
-//! relay of Vault's acknowledgement. Mirror execution for the enrolled targets is a later plan
-//! item and is deliberately absent here.
+//! Typed configuration, telemetry, the admin plane, the `git_vault` schema, the policy lane when a
+//! bus is configured (XR-021): the consumer of GitHub's desired backup policy and the relay of
+//! Vault's events. And the worker when the storage roots are configured: it clones, fetches,
+//! snapshots, checks, copies and drills what the policy asked for.
 //!
 //! This binary owns the schema: it applies `schema.sql` to a fresh database at startup. There is
 //! one process per deployment and one schema owner, which is what makes the advisory-locked apply
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatoskr_vault::policy_bus;
+use ratatoskr_vault::worker::{self, WorkerSettings};
 use ratatoskr_vault_core::config::VaultConfig;
 use ratatoskr_vault_http::{RuntimeState, Serving};
 
@@ -52,26 +53,50 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
         // The lane needs the database it writes to; configuration refuses a bus without one
         // (exit 78), so both are present here or the lane is not configured at all. A broker that
         // is down does not stop the start: the process serves and reports the bus as not ready.
-        let background = match (config.bus.clone(), database.clone()) {
-            (Some(bus), Some(database)) => {
-                let window = config.shutdown.drain_seconds + config.shutdown.grace_seconds;
-                Some(policy_bus::start(
-                    database,
-                    bus,
-                    health,
-                    Duration::from_secs(window),
-                ))
-            }
+        let window =
+            Duration::from_secs(config.shutdown.drain_seconds + config.shutdown.grace_seconds);
+        let lane = match (config.bus.clone(), database.clone()) {
+            (Some(bus), Some(database)) => Some(policy_bus::start(database, bus, health, window)),
             _ => None,
         };
+        // The worker reads its work from the database, so it also runs while the bus is down.
+        let worker = WorkerSettings::from_config(config)
+            .zip(database.clone())
+            .map(|(settings, database)| worker::start(database, settings, health, window));
+        if worker.is_none() {
+            tracing::warn!(
+                "no repository is mirrored: the worker needs the settings DATABASE, MIRROR, \
+                 SNAPSHOTS and VERIFICATION"
+            );
+        }
+        let background = tokio::spawn(async move {
+            // Dropping this task at the end of the grace window must stop both parts.
+            let mut parts = tokio::task::JoinSet::new();
+            for part in [lane, worker].into_iter().flatten() {
+                parts.spawn(async move {
+                    let _stop = AbortOnDrop(part.abort_handle());
+                    let _ended = part.await;
+                });
+            }
+            while parts.join_next().await.is_some() {}
+        });
 
         Ok(Serving {
             // No routes beyond the admin plane yet: the first public or worker routes arrive with
             // their plan items.
             routes: None,
             database,
-            background,
+            background: Some(background),
         })
+    }
+}
+
+/// Aborts a task when its owner goes away.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

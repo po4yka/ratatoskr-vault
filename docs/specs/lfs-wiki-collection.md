@@ -1,10 +1,12 @@
 # LFS and wiki collection
 
-How Vault preserves Git LFS objects and repository wikis, each with its own evidence. Both collectors exist as
-libraries with tests. The binary does not schedule them yet.
+How Vault preserves Git LFS objects and repository wikis, each with its own evidence. The [worker](worker.md) runs both.
+The policy of GitHub asks for neither of them today.
 
 ## Git LFS
 
+- Vault starts without a `git-lfs` binary. Only a target whose policy asks for LFS needs it.
+- Known limit: LFS objects of a private repository cannot be fetched, because the credential goes to Git only.
 - LFS runs only for a mirror operation whose request enables it, for the level `git_mirror_with_lfs`. Without
   it no Git LFS process starts, nothing is published, and the snapshot does not claim LFS.
 - The order is: read the tool version, fetch all refs into the staging directory of the run, compare the
@@ -27,7 +29,8 @@ reported as healthy, and no snapshot claims LFS.
 | `vault.lfs.incomplete` | An object is missing or corrupt, or the list is invalid |
 | `vault.path.unsafe` | A path leaves its root |
 | `vault.operation.interrupted` | The operation was cancelled |
-| `vault.dependency.unavailable` | The LFS tool or a store is not available |
+| `vault.collector.unsupported` | The `LFS__` section is not configured |
+| `vault.dependency.unavailable` | The configured LFS tool does not start, or a store is not available |
 | `vault.remote.unavailable` | The source does not answer |
 
 ## Wikis
@@ -39,7 +42,9 @@ reported as healthy, and no snapshot claims LFS.
 | --- | --- |
 | Present | One child target of the kind `wiki`. A repeated discovery finds the same target |
 | Confirmed absent | An `absent` run, and no target, mirror or snapshot |
-| Authentication failure, timeout, any other failure | A `failed` run with `auth`, `timeout` or `probe_failed`, and no target. The wiki requirement is not met |
+| GitHub asks for a login, and the parent needed none | The same as confirmed absent: the wiki of a public repository is public |
+| GitHub refuses the credential of the parent | A `failed` run with `vault.auth.required`, and no target. The wiki requirement is not met |
+| Timeout, any other failure | The same with `vault.remote.unavailable` |
 
 - A wiki target has its own mirror path, runs, quota, snapshots, verification and health.
 

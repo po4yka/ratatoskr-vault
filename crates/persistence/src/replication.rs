@@ -76,7 +76,8 @@ pub struct DueReplicationUnit {
 }
 
 impl Database {
-    /// Reads a finite oldest-first window of absent or stale artifact placements.
+    /// Reads a finite oldest-first window of absent or stale artifact placements, of one Vault
+    /// target or of all of them.
     ///
     /// # Errors
     ///
@@ -85,6 +86,7 @@ impl Database {
     pub async fn due_replication_units(
         &self,
         replica_target_id: Uuid,
+        target_id: Option<Uuid>,
         verified_before_epoch_seconds: u64,
         limit: u32,
     ) -> Result<Vec<DueReplicationUnit>, VaultError> {
@@ -113,6 +115,8 @@ impl Database {
               and placements.replica_target_id = replica_targets.replica_target_id
              where (placements.placement_id is null
                 or placements.last_verified_at < to_timestamp($2))
+               and ($4::uuid is null or snapshots.target_id = $4)
+               and snapshots.status not in ('expired', 'deleted')
                and not exists (
                  select 1 from git_vault.deletion_plans deletion_plan
                  where deletion_plan.snapshot_id = artifacts.snapshot_id
@@ -125,6 +129,7 @@ impl Database {
         .bind(replica_target_id)
         .bind(cutoff)
         .bind(i64::from(limit))
+        .bind(target_id)
         .fetch_all(self.pool())
         .await
         .map_err(storage_failure)?;
@@ -193,6 +198,24 @@ impl Database {
         .bind(observation.enabled)
         .fetch_one(self.pool())
         .await
+        .map_err(storage_failure)
+    }
+
+    /// Switches off every stored replica target that the configuration does not name any more, so
+    /// that no health decision counts on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns storage failure when the update cannot run.
+    pub async fn retire_replica_targets(&self, configured: &[String]) -> Result<(), VaultError> {
+        sqlx::query(
+            "update git_vault.replica_targets set enabled = false
+             where enabled and not (name = any($1))",
+        )
+        .bind(configured)
+        .execute(self.pool())
+        .await
+        .map(|_| ())
         .map_err(storage_failure)
     }
 

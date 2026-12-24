@@ -87,6 +87,8 @@ pub enum FailureClass {
     RemoteUnavailable,
     /// The provider asked us to slow down.
     RateLimited,
+    /// The local disk has no space left.
+    DiskFull,
     /// A dependency this process needs (database, bus, storage backend) refused work.
     DependencyUnavailable,
     /// The process was interrupted mid-operation; state is diagnosable and resumable.
@@ -102,6 +104,10 @@ pub enum FailureClass {
     /// The repository uses a configuration this policy does not preserve (an unsupported filter,
     /// an unsafe submodule).
     UnsupportedSource,
+    /// No delivery named the owner and the name of the repository, so there is no address to clone.
+    SourceUnknown,
+    /// The policy asks for provider data that no approved collector preserves.
+    CollectorUnsupported,
 
     // ---- Integrity ----
     /// `git fsck` found the mirror's object database damaged.
@@ -123,22 +129,45 @@ pub enum FailureClass {
 impl FailureClass {
     /// Every class, grouped transient-first. The array length is the documented count, so adding
     /// a variant without updating it does not compile.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 18] = [
         Self::RemoteUnavailable,
         Self::RateLimited,
+        Self::DiskFull,
         Self::DependencyUnavailable,
         Self::Interrupted,
         Self::AuthRequired,
         Self::RepositoryUnavailable,
         Self::QuotaExceeded,
         Self::UnsupportedSource,
+        Self::SourceUnknown,
+        Self::CollectorUnsupported,
         Self::MirrorCorruption,
         Self::ArtifactVerificationFailed,
         Self::ManifestMismatch,
         Self::LfsIncomplete,
         Self::OffsiteMismatch,
         Self::RestoreDrillFailed,
+        Self::UnsafePath,
     ];
+
+    /// The class of a stored code, or nothing for a code that no class has.
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| class.code() == code)
+    }
+
+    /// How long to wait after the `failures`-th failure in a row, counted from 1.
+    ///
+    /// A transient failure starts at 1 minute and doubles up to 6 hours. Any other failure waits a
+    /// day: no retry repairs it, and a daily look finds out that somebody did.
+    #[must_use]
+    pub fn retry_delay(self, failures: u32) -> std::time::Duration {
+        if !self.group().retryable() {
+            return std::time::Duration::from_hours(24);
+        }
+        let doublings = failures.saturating_sub(1).min(9);
+        std::time::Duration::from_mins(1_u64 << doublings).min(std::time::Duration::from_hours(6))
+    }
 
     /// The stable, machine-actionable code — the only member a consumer may branch on.
     #[must_use]
@@ -146,12 +175,15 @@ impl FailureClass {
         match self {
             Self::RemoteUnavailable => "vault.remote.unavailable",
             Self::RateLimited => "vault.remote.rate_limited",
+            Self::DiskFull => "vault.storage.disk_full",
             Self::DependencyUnavailable => "vault.dependency.unavailable",
             Self::Interrupted => "vault.operation.interrupted",
             Self::AuthRequired => "vault.auth.required",
             Self::RepositoryUnavailable => "vault.repository.unavailable",
             Self::QuotaExceeded => "vault.storage.quota_exceeded",
             Self::UnsupportedSource => "vault.source.unsupported",
+            Self::SourceUnknown => "vault.source.unknown",
+            Self::CollectorUnsupported => "vault.collector.unsupported",
             Self::MirrorCorruption => "vault.mirror.corrupt",
             Self::ArtifactVerificationFailed => "vault.artifact.verification_failed",
             Self::ManifestMismatch => "vault.manifest.mismatch",
@@ -170,12 +202,15 @@ impl FailureClass {
         match self {
             Self::RemoteUnavailable
             | Self::RateLimited
+            | Self::DiskFull
             | Self::DependencyUnavailable
             | Self::Interrupted => FailureGroup::Transient,
             Self::AuthRequired
             | Self::RepositoryUnavailable
             | Self::QuotaExceeded
-            | Self::UnsupportedSource => FailureGroup::ActionRequired,
+            | Self::UnsupportedSource
+            | Self::SourceUnknown
+            | Self::CollectorUnsupported => FailureGroup::ActionRequired,
             Self::MirrorCorruption
             | Self::ArtifactVerificationFailed
             | Self::ManifestMismatch

@@ -8,7 +8,7 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 - Typed code builds an argument vector, and Vault starts the binary directly. No shell takes part.
 - The caller gives the runner a list of allowed subcommands. A subcommand outside the list is refused before a
   process starts. The runner knows `init`, `version`, `fsck`, `fetch`, `rev-list`, `clone`, `show-ref`,
-  `bundle` and `ls-remote`.
+  `bundle`, `ls-remote` and `remote`.
 - Ref names, object ids and Git output are opaque data. They never become part of a command, a path or a
   storage key. A ref name with shell metacharacters survives byte for byte.
 
@@ -16,8 +16,8 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 
 - A URL needs the scheme `https` or `file` and must not begin with `-`. `http://`, `ext::`, `gitserver::` and
   an option such as `--upload-pack`, `--config` or `-c` are refused before a process starts.
-- Known limit: the environment sets `GIT_ALLOW_PROTOCOL=file`, so Git itself refuses an `https` transfer
-  today. Only `file` sources work.
+- Git may use exactly the transport of the source: `GIT_ALLOW_PROTOCOL` is `https` or `file`, and `file` for a
+  command without a remote. A redirect cannot turn an `https` fetch into a read of a local file.
 
 ## Paths
 
@@ -37,6 +37,13 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 ## Limits
 
 - Every call has a wall-clock deadline and a byte cap for each output stream.
+- The deadline follows the size: 10 minutes, plus one second for each MiB that the command works on. The disk,
+  one CPU core and a home connection are all faster than 1 MiB per second, so only a command that hangs meets
+  the deadline, and a small repository that hangs frees its place within minutes.
+- Git ends a transfer that moves less than 1000 bytes per second for 2 minutes.
+- `git gc` never detaches from the command that starts it, so it stays inside the limits and rewrites no pack
+  while a later check reads it.
+- A ref listing may write 64 MiB, which is about 600 000 refs. Objects are counted by Git and not listed.
 - At the deadline the whole process group is killed and reaped, and the call reports `Timeout`.
 - A stream above its cap kills the group. The error `OutputLimitExceeded` names the stream, and at most the cap
   is retained.
@@ -50,6 +57,8 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 - The file has mode 0600, in a run directory that is created with mode 0700, whatever the umask of the host
   is. A run directory that already exists with wider permissions is refused with `CredentialWriteFailed`, and
   Vault does not change its mode.
+- The helper is set for the scheme and host of the source only. Git does not ask it for another host after a
+  redirect.
 - The secret appears in no argument and no environment variable. Each occurrence in the output becomes
   `[redacted]` before the result leaves the runner.
 - The file is removed after the operation.
@@ -58,6 +67,8 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 
 - A failed `fsck` is `IntegrityCheckFailed` with an excerpt of at most 512 bytes. A partial clone with missing
   promisor objects gives this error, never a success or a hang.
+- A failed clone, fetch or listing has a closed class that comes from the diagnostics of Git: authentication
+  required, not found, rate limited, disk full, or unavailable for everything else. The text itself is not kept.
 - The other errors are `DisallowedSubcommand`, `SpawnFailed`, `InvalidSourceUrl`, `PathOutsideConfinement`,
   `Timeout`, `OutputLimitExceeded` and `CredentialWriteFailed`.
 

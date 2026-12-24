@@ -30,9 +30,14 @@ pub const CHILD_ENV_KEYS: [&str; 12] = [
 ///
 /// `git_dir` contributes the directory holding the trusted Git binary to `PATH` so Git can find
 /// its own helpers (credential helpers are invoked by path, never by bare name). `home` becomes
-/// `HOME`; it must already exist inside confinement.
+/// `HOME`; it must already exist inside confinement. `transport` is the only transport Git may
+/// use: that of the validated source, or `file` for a command without a remote.
 #[must_use]
-pub fn child_environment(git_dir: &Path, home: &Path) -> BTreeMap<OsString, OsString> {
+pub fn child_environment(
+    git_dir: &Path,
+    home: &Path,
+    transport: &str,
+) -> BTreeMap<OsString, OsString> {
     let mut env = BTreeMap::new();
 
     let path_value = std::env::join_paths([
@@ -59,7 +64,10 @@ pub fn child_environment(git_dir: &Path, home: &Path) -> BTreeMap<OsString, OsSt
     env.insert(OsString::from("GIT_ASKPASS"), OsString::from("/dev/null"));
     env.insert(OsString::from("SSH_ASKPASS"), OsString::from("/dev/null"));
     env.insert(OsString::from("GIT_PAGER"), OsString::from("cat"));
-    env.insert(OsString::from("GIT_ALLOW_PROTOCOL"), OsString::from("file"));
+    env.insert(
+        OsString::from("GIT_ALLOW_PROTOCOL"),
+        OsString::from(transport),
+    );
     env.insert(OsString::from("PAGER"), OsString::from("cat"));
     env.insert(OsString::from("LANG"), OsString::from("C.UTF-8"));
 
@@ -77,7 +85,8 @@ pub fn lfs_child_environment(
     storage: &Path,
     standalone_file: bool,
 ) -> BTreeMap<OsString, OsString> {
-    let mut env = child_environment(lfs_dir, home);
+    let transport = if standalone_file { "file" } else { "https" };
+    let mut env = child_environment(lfs_dir, home, transport);
     env.insert(OsString::from("GIT_DIR"), mirror.as_os_str().to_os_string());
     env.insert(OsString::from("GIT_LFS_SKIP_SMUDGE"), OsString::from("1"));
 

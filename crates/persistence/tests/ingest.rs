@@ -11,7 +11,7 @@
     reason = "assertions in a test binary"
 )]
 
-use ratatoskr_vault_core::delivery::ValidatedDelivery;
+use ratatoskr_vault_core::delivery::{RepositoryFacts, ValidatedDelivery};
 use ratatoskr_vault_core::error::VaultError;
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use uuid::Uuid;
@@ -33,9 +33,9 @@ fn governing(policy_revision: u64) -> ValidatedDelivery {
         include_wiki: Some(false),
         include_releases: Some(true),
         include_issues: Some(true),
-        offsite_required: Some(true),
         correlation_id: "018f3c1a-7b2c-7d4e-8f9a-000000000004".to_owned(),
         policy_revision: Some(policy_revision),
+        repository: RepositoryFacts::default(),
     }
 }
 
@@ -405,4 +405,39 @@ async fn active_tombstone_count(fixture: &TestDatabase, target_id: Uuid) -> i64 
     .fetch_one(fixture.pool())
     .await
     .expect("tombstone count must query")
+}
+
+async fn users(fixture: &TestDatabase, target_id: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar(
+        "select user_id from git_vault.target_users where target_id = $1 order by user_id",
+    )
+    .bind(target_id)
+    .fetch_all(fixture.pool())
+    .await
+    .expect("the users must be readable")
+}
+
+/// The users are current state: the governing revision replaces them, a late one changes nothing.
+#[tokio::test]
+async fn the_governing_revision_alone_says_who_may_see_the_target() {
+    let fixture = test_database().await;
+    let [first, second] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    let mut target = None;
+    for (revision, listed, expected) in [
+        (1, vec![first, second], vec![first, second]),
+        (5, vec![second], vec![second]),
+        (3, vec![first], vec![second]),
+        (6, vec![], vec![]),
+    ] {
+        let mut delivery = governing(revision);
+        delivery.repository.user_ids = listed;
+        let target_id = fixture
+            .database
+            .ingest_delivery("github", "users", "test", Uuid::now_v7(), &delivery)
+            .await
+            .expect("the delivery is stored");
+        assert_eq!(*target.get_or_insert(target_id), target_id);
+        assert_eq!(users(&fixture, target_id).await, expected, "{revision}");
+    }
+    fixture.cleanup().await.expect("cleanup");
 }

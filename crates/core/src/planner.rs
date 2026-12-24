@@ -1,8 +1,7 @@
 //! The pure reconciliation planner: desired state in, work items out.
 //!
 //! `plan()` is `f(desired, observed) -> ReconciliationPlan`: no I/O, no clock, no database. The
-//! executor decides what it can perform today; forward-looking items stay visible as
-//! planned-not-executable work instead of being silently dropped (design D5).
+//! service moves the state at once and hands the Git and storage work to its worker.
 
 use crate::collectors::UnsupportedCollector;
 use crate::delivery::ValidatedDelivery;
@@ -21,34 +20,40 @@ pub enum WorkItem {
     /// Persist evidence that the newest revision was seen; desired and observed already agree,
     /// so no state change is proposed.
     RecordRevisionOnly,
-    /// Run the confined Git clone or fetch so the mirror satisfies the governing level.
-    /// Forward-looking: no runner exists yet, reported planned-not-executable.
-    CloneAndFetch,
-    /// Build, verify, and publish an immutable snapshot from the mirror. Forward-looking:
-    /// no runner exists yet, reported planned-not-executable.
-    Snapshot,
+    /// Clone or fetch the mirror and snapshot what changed.
+    MirrorAndSnapshot,
+    /// Check the stored bytes of the snapshots again.
+    Verify,
+    /// Copy the artifacts to the replica targets.
+    Copy,
+    /// Restore a snapshot into an empty directory.
+    RestoreDrill,
 }
 
-impl WorkItem {
-    /// Whether the current executor can perform this item itself. Forward-looking runner work
-    /// stays planned-not-executable until its runners exist; it is reported, never faked
-    /// (design D5).
-    #[must_use]
-    pub const fn is_executable(self) -> bool {
-        matches!(
-            self,
-            Self::Enroll | Self::Exclude | Self::Reactivate | Self::RecordRevisionOnly
-        )
-    }
+/// The work of a target that is preserved with Git. Each item then runs whenever it is due.
+const PRESERVATION: [WorkItem; 4] = [
+    WorkItem::MirrorAndSnapshot,
+    WorkItem::Verify,
+    WorkItem::Copy,
+    WorkItem::RestoreDrill,
+];
+
+/// Whether a preservation level is satisfied by a Git mirror.
+#[must_use]
+pub fn is_git_level(preservation_level: &str) -> bool {
+    matches!(
+        preservation_level,
+        "git_mirror" | "git_mirror_with_lfs" | "complete_archive"
+    )
 }
 
-/// Structured counts summarizing one plan for logs and health reporting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlanCounters {
-    /// Items proposed in total, executable and forward-looking alike.
-    pub proposed: usize,
-    /// Items the current executor can actually perform.
-    pub executable: usize,
+/// Whether a preservation level needs the Git LFS objects.
+#[must_use]
+pub fn needs_lfs(preservation_level: &str) -> bool {
+    matches!(
+        preservation_level,
+        "git_mirror_with_lfs" | "complete_archive"
+    )
 }
 
 /// A recorded disagreement between governing desire and observed state that the planner
@@ -77,8 +82,6 @@ pub struct ReconciliationPlan {
     pub items: Vec<WorkItem>,
     /// Disagreements recorded instead of acted on.
     pub divergences: Vec<Divergence>,
-    /// Aggregated counts over [`Self::items`].
-    pub counters: PlanCounters,
 }
 
 /// Plans the work that moves actual state toward the governing desired state.
@@ -117,30 +120,17 @@ pub fn plan(desired: &ValidatedDelivery, observed: Option<TargetStatus>) -> Reco
             }
         }
         Some(TargetStatus::Excluded) => items.push(WorkItem::Reactivate),
-        Some(TargetStatus::Ready) => {
-            if desired.preservation_level == "git_mirror_with_lfs" {
-                items.push(WorkItem::CloneAndFetch);
-                items.push(WorkItem::Snapshot);
-            } else {
-                items.push(WorkItem::RecordRevisionOnly);
-            }
-        }
-        _ => {}
+        None | Some(TargetStatus::Paused | TargetStatus::Deleting | TargetStatus::Deleted) => {}
+        Some(_) if is_git_level(&desired.preservation_level) => items.extend(PRESERVATION),
+        Some(_) => items.push(WorkItem::RecordRevisionOnly),
     }
-    let counters = PlanCounters {
-        proposed: items.len(),
-        executable: items.iter().filter(|item| item.is_executable()).count(),
-    };
-    ReconciliationPlan {
-        items,
-        divergences,
-        counters,
-    }
+    ReconciliationPlan { items, divergences }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery::RepositoryFacts;
 
     fn active_policy() -> ValidatedDelivery {
         ValidatedDelivery {
@@ -149,9 +139,9 @@ mod tests {
             include_wiki: Some(false),
             include_releases: Some(false),
             include_issues: Some(false),
-            offsite_required: Some(true),
             correlation_id: "corr-enroll".to_owned(),
             policy_revision: Some(1),
+            repository: RepositoryFacts::default(),
         }
     }
 
@@ -197,37 +187,46 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_newest_revision_records_evidence_only() {
-        let plan = plan(&active_policy(), Some(TargetStatus::Ready));
+    fn a_level_without_git_records_evidence_only() {
+        let mut metadata = active_policy();
+        metadata.preservation_level = "metadata_only".to_owned();
+
+        let plan = plan(&metadata, Some(TargetStatus::Requested));
 
         assert_eq!(plan.items, vec![WorkItem::RecordRevisionOnly]);
     }
 
     #[test]
-    fn second_convergence_pass_is_a_no_op() {
-        let mut withdrawal = active_policy();
-        withdrawal.preservation_level = "none".to_owned();
-
-        let after_exclude = plan(&withdrawal, Some(TargetStatus::Excluded));
-        assert_eq!(after_exclude.items, Vec::<WorkItem>::new());
-
-        let after_enrollment = plan(&active_policy(), Some(TargetStatus::Requested));
-        assert_eq!(after_enrollment.items, Vec::<WorkItem>::new());
+    fn a_git_level_proposes_the_whole_preservation_in_every_managed_state() {
+        for level in ["git_mirror", "git_mirror_with_lfs", "complete_archive"] {
+            for status in [
+                TargetStatus::Requested,
+                TargetStatus::Ready,
+                TargetStatus::Healthy,
+                TargetStatus::Degraded,
+            ] {
+                let mut policy = active_policy();
+                policy.preservation_level = level.to_owned();
+                assert_eq!(plan(&policy, Some(status)).items, PRESERVATION);
+            }
+        }
     }
 
     #[test]
-    fn runner_work_is_reported_planned_not_executable() {
-        let mut lfs_policy = active_policy();
-        lfs_policy.preservation_level = "git_mirror_with_lfs".to_owned();
-
-        let plan = plan(&lfs_policy, Some(TargetStatus::Ready));
-
+    fn withdrawal_of_an_excluded_target_and_a_stopped_target_need_no_work() {
+        let mut withdrawal = active_policy();
+        withdrawal.preservation_level = "none".to_owned();
         assert_eq!(
-            plan.items,
-            vec![WorkItem::CloneAndFetch, WorkItem::Snapshot]
+            plan(&withdrawal, Some(TargetStatus::Excluded)).items,
+            Vec::new()
         );
-        assert!(plan.items.iter().all(|item| !item.is_executable()));
-        assert_eq!(plan.counters.proposed, 2);
-        assert_eq!(plan.counters.executable, 0);
+
+        for status in [
+            TargetStatus::Paused,
+            TargetStatus::Deleting,
+            TargetStatus::Deleted,
+        ] {
+            assert_eq!(plan(&active_policy(), Some(status)).items, Vec::new());
+        }
     }
 }

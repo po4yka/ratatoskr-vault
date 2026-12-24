@@ -36,6 +36,7 @@ serde_json.workspace               = true
 thiserror.workspace                = true
 sha2.workspace                     = true
 async-nats.workspace               = true
+secrecy.workspace                  = true
 futures-util.workspace             = true
 nkeys                              = { workspace = true, optional = true }
 
@@ -44,7 +45,6 @@ ratatoskr-vault = { path = ".", features = ["test-support"] }
 axum.workspace = true
 figment.workspace = true
 ratatoskr-vault-persistence = { workspace = true, features = ["test-support"] }
-secrecy.workspace = true
 sqlx.workspace              = true
 url.workspace = true
 

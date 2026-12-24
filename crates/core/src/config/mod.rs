@@ -25,9 +25,9 @@ use figment::Figment;
 use figment::providers::{Env, Serialized};
 
 pub use crate::config::model::{
-    AdminConfig, BusConfig, DEFAULT_ADMIN_PORT, DatabaseConfig, LfsConfig, LogFormat,
+    AdminConfig, BusConfig, DEFAULT_ADMIN_PORT, DatabaseConfig, GitConfig, LfsConfig, LogFormat,
     MirrorLifecycleConfig, OtlpConfig, ReplicaTargetConfig, ReplicasConfig, ShutdownConfig,
-    TelemetryConfig, VaultConfig, VerificationConfig,
+    SnapshotsConfig, TelemetryConfig, VaultConfig, VerificationConfig,
 };
 pub use crate::config::validate::{SHUTDOWN_CEILING_SECONDS, Violation};
 

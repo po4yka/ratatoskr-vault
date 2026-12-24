@@ -91,8 +91,8 @@ async fn secret_material_absent_from_argv_and_environment() {
         .collect();
     let joined = words.join("\u{1f}");
     assert!(
-        joined.contains("credential.helper="),
-        "credential words missing from the command vector: {words:?}"
+        joined.contains("credential.https://example.com.helper="),
+        "the helper must answer for the host of the source only: {words:?}"
     );
     assert!(
         joined.contains("<staged-secret>"),

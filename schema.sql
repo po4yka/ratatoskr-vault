@@ -52,6 +52,10 @@ create table git_vault.targets (
     parent_target_id      uuid        references git_vault.targets (target_id),
     status                text        not null,
     pinned                boolean     not null default false,
+    -- Why the target is degraded: a code of ratatoskr_vault_core::error::FailureClass.
+    degraded_reason       text,
+    -- GitHub asked for a login once, so Vault presents its token at once.
+    needs_credential      boolean     not null default false,
     created_at            timestamptz not null,
     updated_at            timestamptz not null,
 
@@ -72,6 +76,9 @@ create table git_vault.targets (
             'requested', 'cloning', 'ready', 'fetching', 'snapshotting', 'verifying',
             'healthy', 'degraded', 'paused', 'excluded', 'deleting', 'deleted'
         )),
+    constraint targets_degraded_reason_belongs_to_the_state
+        check (degraded_reason is null
+            or (status = 'degraded' and length(degraded_reason) between 1 and 64)),
     constraint targets_updated_at_is_not_before_created_at
         check (updated_at >= created_at)
 );
@@ -189,11 +196,14 @@ begin
         select 1
         from (values
             ('requested',    'cloning'),
+            ('requested',    'fetching'),
+            ('requested',    'degraded'),
             ('requested',    'excluded'),
             ('cloning',      'ready'),
             ('cloning',      'degraded'),
             ('cloning',      'excluded'),
             ('ready',        'fetching'),
+            ('ready',        'snapshotting'),
             ('ready',        'degraded'),
             ('ready',        'paused'),
             ('ready',        'excluded'),
@@ -204,13 +214,18 @@ begin
             ('fetching',     'excluded'),
             ('snapshotting', 'verifying'),
             ('snapshotting', 'degraded'),
+            ('snapshotting', 'excluded'),
             ('verifying',    'healthy'),
+            ('verifying',    'fetching'),
+            ('verifying',    'excluded'),
             ('verifying',    'degraded'),
             ('healthy',      'fetching'),
+            ('healthy',      'verifying'),
             ('healthy',      'degraded'),
             ('healthy',      'paused'),
             ('healthy',      'excluded'),
             ('degraded',     'fetching'),
+            ('degraded',     'verifying'),
             ('degraded',     'cloning'),
             ('degraded',     'paused'),
             ('degraded',     'excluded'),
@@ -244,6 +259,22 @@ create trigger targets_guard_status_transition
     execute function git_vault.target_guard_status_transition();
 
 -- ---------------------------------------------------------------------------------------------
+-- target_users: who may see a target, as the governing revision says
+-- ---------------------------------------------------------------------------------------------
+
+create table git_vault.target_users (
+    target_id  uuid not null references git_vault.targets (target_id),
+    user_id    uuid not null,
+
+    primary key (user_id, target_id)
+);
+create index target_users_target_key on git_vault.target_users (target_id);
+
+comment on table git_vault.target_users is
+    'Personal data. Current state only: a new revision without a user removes the row, and the '
+    'append-only revision never holds an id. A target without a row is visible to nobody.';
+
+-- ---------------------------------------------------------------------------------------------
 -- desired_state_revisions: every accepted revision of what Catalog wants, append-only
 -- ---------------------------------------------------------------------------------------------
 
@@ -256,11 +287,15 @@ create table git_vault.desired_state_revisions (
     include_wiki        boolean     not null default false,
     include_releases    boolean     not null default false,
     include_issues      boolean     not null default false,
-    offsite_required    boolean     not null default false,
     correlation_id      text        not null,
     -- The inbox source of the delivery that carried the revision; null for a revision no transport
     -- delivered (a wiki child inherits its parent's policy without a delivery of its own).
     source              text,
+    -- Where the repository is. Null together while no delivery named it; Vault then cannot clone.
+    repository_owner    text,
+    repository_name     text,
+    mirror_cadence      text        not null default 'daily',
+    size_hint_bytes     bigint,
     received_at         timestamptz not null,
 
     -- The preservation levels the desired-state contract names.
@@ -273,7 +308,18 @@ create table git_vault.desired_state_revisions (
     constraint desired_state_revisions_correlation_is_bounded
         check (length(correlation_id) between 1 and 256),
     constraint desired_state_revisions_source_is_bounded
-        check (source is null or length(source) between 1 and 64)
+        check (source is null or length(source) between 1 and 64),
+    constraint desired_state_revisions_repository_is_complete
+        check ((repository_owner is null) = (repository_name is null)),
+    -- Both words go into a clone address, so no other character is stored.
+    constraint desired_state_revisions_repository_is_safe
+        check (repository_owner ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$'
+            and repository_name ~ '^[A-Za-z0-9._-]{1,100}$'
+            and repository_name not in ('.', '..')),
+    constraint desired_state_revisions_cadence_is_known
+        check (mirror_cadence in ('eager', 'daily', 'weekly')),
+    constraint desired_state_revisions_size_hint_is_non_negative
+        check (size_hint_bytes is null or size_hint_bytes >= 0)
 );
 
 comment on table git_vault.desired_state_revisions is
@@ -293,6 +339,45 @@ create unique index desired_state_revisions_target_policy_key
     on git_vault.desired_state_revisions (target_id, policy_revision);
 create index desired_state_revisions_target_received_idx
     on git_vault.desired_state_revisions (target_id, received_at desc);
+
+-- ---------------------------------------------------------------------------------------------
+-- target_work: what the worker does next for each target, and who does it now
+-- ---------------------------------------------------------------------------------------------
+
+create table git_vault.target_work (
+    target_id            uuid        not null references git_vault.targets (target_id),
+    task                 text        not null,
+    due_at               timestamptz not null,
+    -- The last policy revision that changed what the task must do. A run that began before it is
+    -- repeated at once.
+    policy_revision      bigint      not null,
+    lease_owner          uuid,
+    lease_expires_at     timestamptz,
+    consecutive_failures integer     not null default 0,
+    failure_class        text,
+    failing_since        timestamptz,
+    last_started_at      timestamptz,
+    last_succeeded_at    timestamptz,
+
+    constraint target_work_key primary key (target_id, task),
+    constraint target_work_task_is_known
+        check (task in ('mirror', 'verify', 'copy', 'drill')),
+    constraint target_work_lease_is_complete
+        check (num_nulls(lease_owner, lease_expires_at) in (0, 2)),
+    constraint target_work_failure_is_complete
+        check ((consecutive_failures = 0 and failure_class is null and failing_since is null)
+            or (consecutive_failures > 0 and length(failure_class) between 1 and 64
+                and failing_since is not null))
+);
+
+comment on table git_vault.target_work is
+    'One row for each task of a target. The worker reads its work from here, so a restart loses '
+    'nothing. The row holds the time of the next run, the backoff of this target alone, and the '
+    'lease of the process that runs it. One target has at most one live lease over all its tasks.';
+
+create index target_work_due_idx on git_vault.target_work (due_at) where lease_owner is null;
+create index target_work_lease_idx
+    on git_vault.target_work (lease_expires_at) where lease_owner is not null;
 
 -- ---------------------------------------------------------------------------------------------
 -- mirrors: the local bare mirror of a target, and its last integrity observation

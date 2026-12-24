@@ -2,9 +2,11 @@
 
 use ratatoskr_vault_core::error::VaultError;
 use ratatoskr_vault_core::snapshot::BlobRef;
+use ratatoskr_vault_core::target_state::TargetStatus;
 use uuid::Uuid;
 
 use crate::Database;
+use crate::moves::{locked_status, move_target};
 
 /// One exact verified replica object belonging to a deletion artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,14 +383,10 @@ async fn complete_target_if_ready(
             .execute(&mut **transaction)
             .await
             .map_err(storage_failure)?;
-        sqlx::query(
-            "update git_vault.targets set status = 'deleted', updated_at = now()
-             where target_id = $1 and status = 'deleting'",
-        )
-        .bind(target_id)
-        .execute(&mut **transaction)
-        .await
-        .map_err(storage_failure)?;
+        if locked_status(transaction, target_id).await? == Some(TargetStatus::Deleting) {
+            let from = Some(TargetStatus::Deleting);
+            move_target(transaction, target_id, from, TargetStatus::Deleted, None).await?;
+        }
     }
     Ok(())
 }

@@ -87,3 +87,124 @@ pub struct RunOutcome {
     /// How long the invocation took from spawn to completion or kill.
     pub duration: std::time::Duration,
 }
+
+/// Why a remote operation that exited with a failure did not work, from Git's own diagnostics.
+///
+/// A closed class only: the text itself names the repository and never leaves this crate through
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteFailure {
+    /// The host wants a credential, or refuses the one it got.
+    AuthenticationRequired,
+    /// The host says that the repository does not exist for this caller.
+    NotFound,
+    /// The host asks for fewer requests.
+    RateLimited,
+    /// The local disk is full.
+    DiskFull,
+    /// A ref that the source deleted blocks the name of a new one, like `a` and `a/b`.
+    RefsBlocked,
+    /// Everything else: the network, the host, or a message this version does not know.
+    Unavailable,
+}
+
+impl RunOutcome {
+    /// Classifies the diagnostics of a failed clone, fetch or listing.
+    #[must_use]
+    pub fn remote_failure(&self) -> RemoteFailure {
+        let text = String::from_utf8_lossy(&self.stderr).to_ascii_lowercase();
+        let says = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+        if says(&["no space left on device", "disk quota exceeded"]) {
+            RemoteFailure::DiskFull
+        } else if says(&["error: 429", "too many requests", "rate limit"]) {
+            RemoteFailure::RateLimited
+        } else if says(&[
+            "repository not found",
+            "does not appear to be a git repository",
+            "error: 404",
+            "' not found",
+            "does not exist",
+        ]) {
+            RemoteFailure::NotFound
+        } else if says(&[
+            "authentication failed",
+            "could not read username",
+            "could not read password",
+            "invalid credentials",
+            "access denied",
+            "error: 401",
+            "error: 403",
+        ]) {
+            RemoteFailure::AuthenticationRequired
+        } else if says(&["; cannot create 'refs/", "old, conflicting branches"]) {
+            RemoteFailure::RefsBlocked
+        } else {
+            RemoteFailure::Unavailable
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RemoteFailure, RunOutcome};
+
+    fn failed_with(stderr: &str) -> RunOutcome {
+        RunOutcome {
+            exit_code: 128,
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            duration: std::time::Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn the_words_of_git_give_a_closed_class() {
+        for (stderr, expected) in [
+            (
+                "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+                RemoteFailure::AuthenticationRequired,
+            ),
+            (
+                "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/a/b.git/'",
+                RemoteFailure::AuthenticationRequired,
+            ),
+            (
+                "remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found",
+                RemoteFailure::NotFound,
+            ),
+            (
+                "fatal: '/srv/a.git' does not appear to be a git repository",
+                RemoteFailure::NotFound,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 429",
+                RemoteFailure::RateLimited,
+            ),
+            (
+                "error: cannot lock ref 'refs/heads/a/b': 'refs/heads/a' exists; cannot create 'refs/heads/a/b'\n ! [new branch]      a/b        -> a/b  (unable to update local ref)",
+                RemoteFailure::RefsBlocked,
+            ),
+            // Git 2.56 updates all refs in one batch and says it in other words.
+            (
+                "error: some local refs could not be updated; try running\n 'git remote prune https://github.com/a/b.git' to remove any old, conflicting branches\n ! [new branch]      a/b        -> a/b  (unable to update local ref)",
+                RemoteFailure::RefsBlocked,
+            ),
+            (
+                "error: cannot lock ref 'refs/heads/a': Unable to create '/m.git/refs/heads/a.lock': File exists.",
+                RemoteFailure::Unavailable,
+            ),
+            (
+                "fatal: write error: No space left on device",
+                RemoteFailure::DiskFull,
+            ),
+            (
+                "fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com",
+                RemoteFailure::Unavailable,
+            ),
+        ] {
+            assert_eq!(failed_with(stderr).remote_failure(), expected, "{stderr}");
+        }
+    }
+}

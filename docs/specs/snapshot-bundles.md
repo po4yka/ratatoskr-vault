@@ -1,8 +1,7 @@
 # Snapshot bundles
 
 A snapshot is an immutable Git bundle with a signed manifest, taken from one checked state of a mirror. It is
-the portable proof that Vault preserved the history. The workflow exists as a library with tests, and the
-binary does not schedule it yet.
+the portable proof that Vault preserved the history. The [worker](worker.md) builds one when a fetch changed the refs.
 
 ## Creation
 
@@ -67,10 +66,9 @@ The manifest is JSON with `schema_version` 1:
 - Health has two parts: the local verification, and the off-host state. The off-host state is complete when
   every enabled required replica holds a verified placement of every artifact, degraded when one is missing,
   and "no required target" when none is configured.
-- A snapshot is healthy only when the local verification passed and the off-host state is complete. A failed
-  replica never changes the local result, and an optional or disabled replica never degrades a snapshot.
-- Planned: a policy without an off-host requirement and the age of a placement take part in this result. Today
-  a snapshot without a required replica target is not healthy, whatever its policy says.
+- A failed replica never changes the local result, and an optional or disabled replica never degrades a snapshot.
+- The state of the target reads both parts, and without a required replica target it reads the local one only. The
+  [worker](worker.md) has the rule.
 
 ## Deletion
 

@@ -11,6 +11,8 @@ use ratatoskr_vault_gitrunner::{
 };
 use uuid::Uuid;
 
+use crate::run_dir::RunDir;
+
 /// Finite trusted settings for LFS acquisition.
 #[derive(Debug, Clone)]
 pub struct LfsCollectionSettings {
@@ -127,6 +129,7 @@ impl LfsCollector {
         let source_mirror = ConfinedPath::new(&self.settings.mirror_root, mirror_relative)
             .map_err(|_| LfsCollectionError::UnsafePath)?;
         let run_relative = PathBuf::from("runs").join(run_id.to_string());
+        let _cleanup = RunDir(self.settings.work_root.join(&run_relative));
         let (mirror, storage_relative) =
             if self.settings.transfer_mode == LfsTransferMode::StandaloneFile {
                 let staged_mirror_relative = run_relative.join("mirror.git");
@@ -153,11 +156,8 @@ impl LfsCollector {
             stdout_cap_bytes: 4 * 1024 * 1024,
             stderr_cap_bytes: 256 * 1024,
         });
-        let result = self
-            .collect_with_runner(run_id, &runner, storage.as_path())
-            .await;
-        let _ignored = std::fs::remove_dir_all(self.settings.work_root.join(run_relative));
-        result
+        self.collect_with_runner(run_id, &runner, storage.as_path())
+            .await
     }
 
     async fn collect_with_runner(

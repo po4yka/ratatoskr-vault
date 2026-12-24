@@ -17,6 +17,10 @@ runs only when a bus is configured, and a bus without a database is a configurat
 - These commands are terminated, so they are not redelivered, and they write nothing: bytes that do not
   decode, another command type, a producer other than `ratatoskr-github`, a command with a tenant, and a
   value that Vault cannot use. The log names only a class.
+- The broker limits the size of one message. The configuration of the fleet sets `max_payload: 8MB`, which is 8,388,608
+  bytes. A policy with 3,000 entries of one user and short names measured 216 bytes for each entry, which gives about
+  38,800 repositories. Each more character of a name costs 1 byte and each more user 39 bytes, so an entry with 40 more
+  characters and a second user gives about 28,400.
 - A transient storage failure is a negative acknowledgement with a delay of 2 seconds.
 
 ## From a policy to desired state
@@ -26,6 +30,9 @@ One `DesiredBackupPolicy` describes the whole catalogue. Vault turns it into
 
 - One `git_mirror` delivery for each repository in the document.
 - One `none` delivery for each repository that this source governed before and that the document omits.
+
+A delivery carries the owner and the name of the repository, its users, its cadence and its size, as far as the entry
+has them. Priority and exclusions are not used.
 
 Every delivery has the provider `github`, the `repository:<uuid>` wire string as the external repository id,
 the policy version as the revision, the correlation `backup_policy:<version>`, and the message id

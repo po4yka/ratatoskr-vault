@@ -7,6 +7,7 @@ pub mod collectors;
 pub mod config;
 pub mod delivery;
 pub mod error;
+pub mod health;
 pub mod mirror;
 pub mod planner;
 pub mod policy_feed;

@@ -53,7 +53,7 @@ async fn present_wiki_is_mirrored_as_an_independent_sibling() {
         .discover_and_mirror(
             parent,
             &format!("file://{}", root.join("repository.git").display()),
-            4096,
+            500_000,
         )
         .await
         .expect("wiki discovery and mirror");

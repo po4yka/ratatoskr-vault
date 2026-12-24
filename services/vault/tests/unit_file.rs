@@ -66,7 +66,7 @@ fn the_unit_may_write_every_documented_data_root() {
         .filter_map(|line| line.trim_start_matches('#').split_once("ROOT="))
         .map(|(_, path)| format!("-{path}"))
         .collect();
-    assert_eq!(roots.len(), 3, "{roots:?}");
+    assert_eq!(roots.len(), 4, "{roots:?}");
     assert_eq!(writable, roots);
 }
 

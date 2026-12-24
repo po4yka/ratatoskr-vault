@@ -58,9 +58,9 @@ UMask=0077
 # /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr (ratatoskr-platform deploy/README.md step 1), so
 # without it this process cannot reach its own nkey seed. `Group=` sets the primary group only.
 SupplementaryGroups=ratatoskr
-# The mirror root, the clone staging root and the restore scratch root of .env.example. The leading
+# The mirror root, the clone staging root, the snapshot root and the restore scratch root of .env.example. The leading
 # `-` lets the unit start while a root does not exist.
-ReadWritePaths=-/mnt/nvme/ratatoskr/vault -/mnt/nvme/ratatoskr/vault-work -/mnt/nvme/ratatoskr/vault-restore-scratch
+ReadWritePaths=-/mnt/nvme/ratatoskr/vault -/mnt/nvme/ratatoskr/vault-work -/mnt/nvme/ratatoskr/vault-snapshots -/mnt/nvme/ratatoskr/vault-restore-scratch
 ReadOnlyPaths=/etc/ratatoskr/vault.nkey
 
 [Install]

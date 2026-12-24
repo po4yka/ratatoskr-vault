@@ -30,10 +30,11 @@ fn full_bundle_operation_is_typed_all_ref_and_confined() {
 
     let preview = runner.command_preview(&GitOperation::bundle_create(&output));
 
-    assert_eq!(preview[2], "bundle");
-    assert_eq!(preview[3], "create");
-    assert_eq!(preview[4], output.as_path().as_os_str());
-    assert_eq!(preview[5], "--all");
+    let output = output.as_path().to_str().expect("UTF-8 fixture path");
+    assert!(
+        preview.ends_with(&["bundle", "create", output, "--all"].map(std::ffi::OsString::from)),
+        "{preview:?}"
+    );
 }
 
 #[tokio::test]
@@ -98,25 +99,13 @@ fn restore_operations_accept_only_confined_local_bundle_paths() {
     let environment = ratatoskr_vault_gitrunner::env::child_environment(
         PathBuf::from("/usr/bin").as_path(),
         root.join("home").as_path(),
+        "file",
     );
 
-    assert_eq!(&init[2..], ["init", "--bare"]);
-    assert_eq!(
-        &verify[2..],
-        [
-            "bundle",
-            "verify",
-            bundle.as_path().to_str().expect("UTF-8 fixture path")
-        ]
-    );
-    assert_eq!(
-        &fetch[2..],
-        [
-            "fetch",
-            bundle.as_path().to_str().expect("UTF-8 fixture path"),
-            "+refs/*:refs/*"
-        ]
-    );
+    let bundle = bundle.as_path().to_str().expect("UTF-8 fixture path");
+    assert!(init.ends_with(&["init", "--bare"].map(std::ffi::OsString::from)));
+    assert!(verify.ends_with(&["bundle", "verify", bundle].map(std::ffi::OsString::from)));
+    assert!(fetch.ends_with(&["fetch", bundle, "+refs/*:refs/*"].map(std::ffi::OsString::from)));
     assert_eq!(
         environment.get(std::ffi::OsStr::new("GIT_ALLOW_PROTOCOL")),
         Some(&std::ffi::OsString::from("file"))

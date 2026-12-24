@@ -330,7 +330,7 @@ async fn explicit_lfs_policy_controls_collection_and_quota_degrades_truthfully()
         .run(MirrorRequest::new(
             git_only_target,
             format!("file://{}", remote.display()),
-            4096,
+            500_000,
         ))
         .await
         .expect("Git-only mirror");
@@ -347,7 +347,8 @@ async fn explicit_lfs_policy_controls_collection_and_quota_degrades_truthfully()
     let lfs_target = enrolled_target(&fixture_db, "lfs-required").await;
     let lfs = lifecycle
         .run(
-            MirrorRequest::new(lfs_target, format!("file://{}", remote.display()), 4096).with_lfs(),
+            MirrorRequest::new(lfs_target, format!("file://{}", remote.display()), 500_000)
+                .with_lfs(),
         )
         .await
         .expect("terminal LFS outcome");

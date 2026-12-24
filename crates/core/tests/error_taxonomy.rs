@@ -32,7 +32,7 @@ fn every_failure_class_has_a_unique_stable_code() {
 /// compile, and this assertion is what the count means.
 #[test]
 fn the_documented_count_matches_all() {
-    assert_eq!(FailureClass::ALL.len(), 14);
+    assert_eq!(FailureClass::ALL.len(), 18);
     assert_eq!(Subsystem::ALL.len(), 4);
 }
 
@@ -66,4 +66,46 @@ fn subsystem_labels_are_closed_and_lowercase() {
             "{label} must be a lowercase telemetry label"
         );
     }
+}
+
+/// A stored code finds its class again, so a reader needs no second vocabulary.
+#[test]
+fn every_code_reads_back_as_its_class() {
+    for class in FailureClass::ALL {
+        assert_eq!(FailureClass::from_code(class.code()), Some(class));
+    }
+    assert_eq!(FailureClass::from_code("vault.unknown"), None);
+}
+
+/// A transient failure is repeated soon and then more rarely. A failure that needs a person or that
+/// shows damaged bytes is looked at once a day, so it makes no storm.
+#[test]
+fn the_retry_delay_grows_to_a_limit() {
+    use std::time::Duration;
+    let delay = |class: FailureClass, failures| class.retry_delay(failures);
+
+    assert_eq!(
+        delay(FailureClass::RemoteUnavailable, 1),
+        Duration::from_mins(1)
+    );
+    assert_eq!(
+        delay(FailureClass::RemoteUnavailable, 2),
+        Duration::from_mins(2)
+    );
+    assert_eq!(
+        delay(FailureClass::RemoteUnavailable, 5),
+        Duration::from_mins(16)
+    );
+    assert_eq!(
+        delay(FailureClass::RemoteUnavailable, 1000),
+        Duration::from_hours(6)
+    );
+    assert_eq!(
+        delay(FailureClass::AuthRequired, 1),
+        Duration::from_hours(24)
+    );
+    assert_eq!(
+        delay(FailureClass::MirrorCorruption, 1),
+        Duration::from_hours(24)
+    );
 }

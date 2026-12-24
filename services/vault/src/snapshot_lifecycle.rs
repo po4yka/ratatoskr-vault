@@ -2,15 +2,21 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use ratatoskr_vault_blobstore::LocalBlobStore;
+use ratatoskr_vault_blobstore::{BlobStoreError, LocalBlobStore};
+use ratatoskr_vault_core::error::FailureClass;
 use ratatoskr_vault_core::snapshot::{
-    BlobRef, LfsEvidence, ManifestSigningKey, RefEvidence, SnapshotManifest,
+    BlobRef, LfsEvidence, ManifestSigningKey, RefEvidence, SnapshotManifest, canonical_ref_digest,
 };
-use ratatoskr_vault_gitrunner::{ConfinedPath, GitOperation, GitRunner, RunConfig, Subcommand};
+use ratatoskr_vault_gitrunner::{
+    ConfinedPath, GitOperation, GitRunner, REF_LIST_CAP_BYTES, RemoteFailure, RunConfig,
+    RunOutcome, Subcommand, time_limit_for,
+};
 use ratatoskr_vault_persistence::{Database, SnapshotSource};
 use uuid::Uuid;
+
+use crate::run_dir::RunDir;
 
 /// Trusted local settings for snapshot construction.
 #[derive(Debug, Clone)]
@@ -59,6 +65,64 @@ pub struct SnapshotResult {
     pub evidence: SnapshotManifest,
 }
 
+/// Why no snapshot was recorded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct SnapshotFailure {
+    /// The class that the state of the target and the backoff follow.
+    pub class: FailureClass,
+    /// What happened, for the log. It holds no output of Git.
+    pub message: String,
+}
+
+/// A failure that no rule below names is one of this host, and a retry can help.
+impl From<String> for SnapshotFailure {
+    fn from(message: String) -> Self {
+        Self {
+            class: FailureClass::DependencyUnavailable,
+            message,
+        }
+    }
+}
+
+impl From<&str> for SnapshotFailure {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+impl From<std::io::Error> for SnapshotFailure {
+    fn from(error: std::io::Error) -> Self {
+        let class = match error.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                FailureClass::DiskFull
+            }
+            _ => FailureClass::DependencyUnavailable,
+        };
+        Self {
+            class,
+            message: format!("snapshot I/O failed: {}", error.kind()),
+        }
+    }
+}
+
+impl From<BlobStoreError> for SnapshotFailure {
+    fn from(error: BlobStoreError) -> Self {
+        let class = match error {
+            BlobStoreError::Io(error) => return Self::from(error),
+            BlobStoreError::SizeLimitExceeded => FailureClass::QuotaExceeded,
+            BlobStoreError::ExistingContentMismatch => FailureClass::ArtifactVerificationFailed,
+            BlobStoreError::InvalidInput | BlobStoreError::DigestMismatch => {
+                FailureClass::DependencyUnavailable
+            }
+        };
+        Self {
+            class,
+            message: error.to_string(),
+        }
+    }
+}
+
 /// A bounded snapshot builder backed by append-only `PostgreSQL` evidence.
 #[derive(Debug, Clone)]
 pub struct SnapshotLifecycle {
@@ -101,7 +165,7 @@ impl SnapshotLifecycle {
         request: SnapshotRequest,
         mirror: &Path,
         lfs: Option<LfsEvidence>,
-    ) -> Result<SnapshotResult, String> {
+    ) -> Result<SnapshotResult, SnapshotFailure> {
         let source = SnapshotSource::from(request);
         let parent = self
             .database
@@ -114,7 +178,8 @@ impl SnapshotLifecycle {
             .work_root
             .join("snapshot-runs")
             .join(run_id.to_string());
-        std::fs::create_dir_all(&run_root).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&run_root)?;
+        let _cleanup = RunDir(run_root.clone());
         let result = self
             .build_and_publish(
                 mirror,
@@ -123,7 +188,6 @@ impl SnapshotLifecycle {
                 lfs,
             )
             .await;
-        let _ignored = std::fs::remove_dir_all(&run_root);
         let (bundle, manifest, evidence) = result?;
         let snapshot_id = self
             .database
@@ -151,43 +215,39 @@ impl SnapshotLifecycle {
         run_root: &Path,
         parent_manifest: Option<BlobRef>,
         lfs: Option<LfsEvidence>,
-    ) -> Result<(BlobRef, BlobRef, SnapshotManifest), String> {
+    ) -> Result<(BlobRef, BlobRef, SnapshotManifest), SnapshotFailure> {
         let staged_bundle = run_root.join("snapshot.bundle");
         let relative = staged_bundle
             .strip_prefix(&self.settings.work_root)
             .map_err(|_| "snapshot staging escaped work root")?;
         let stage = ConfinedPath::new(&self.settings.work_root, relative)
             .map_err(|error| error.to_string())?;
-        let runner = self.runner(mirror.to_path_buf(), run_root);
+        let bytes = super::mirror_lifecycle::directory_size(mirror)?;
+        let runner = self.runner(mirror.to_path_buf(), run_root, bytes);
         let bundle = runner
             .run(&GitOperation::bundle_create(&stage))
             .await
             .map_err(|error| error.to_string())?;
-        if bundle.exit_code != 0 {
-            return Err("bundle creation failed".to_owned());
-        }
-        let bundle_metadata =
-            std::fs::metadata(stage.as_path()).map_err(|error| error.to_string())?;
+        require_success(&bundle, "bundle creation failed")?;
+        let bundle_metadata = std::fs::metadata(stage.as_path())?;
         if bundle_metadata.len() == 0 || bundle_metadata.len() > self.settings.max_bytes {
-            return Err("bundle exceeds the configured snapshot byte limit".to_owned());
+            return Err(SnapshotFailure {
+                class: FailureClass::QuotaExceeded,
+                message: "bundle exceeds the configured snapshot byte limit".to_owned(),
+            });
         }
         let refs = runner
             .run(&GitOperation::show_ref())
             .await
             .map_err(|error| error.to_string())?;
-        if refs.exit_code != 0 {
-            return Err("ref enumeration failed".to_owned());
-        }
+        require_success(&refs, "ref enumeration failed")?;
         let ref_text =
             std::str::from_utf8(&refs.stdout).map_err(|_| "non-UTF-8 refs".to_owned())?;
         let parsed = parse_refs(ref_text)?;
         let bundle_ref = self
             .store
-            .reference_for_file(stage.as_path(), "application/vnd.git.bundle".to_owned())
-            .map_err(|error| error.to_string())?;
-        self.store
-            .publish_file(&bundle_ref, stage.as_path())
-            .map_err(|error| error.to_string())?;
+            .reference_for_file(stage.as_path(), "application/vnd.git.bundle".to_owned())?;
+        self.store.publish_file(&bundle_ref, stage.as_path())?;
         let evidence = SnapshotManifest::new(
             parsed,
             vec![bundle_ref.clone()],
@@ -199,29 +259,55 @@ impl SnapshotLifecycle {
         .map_err(|error| error.to_string())?;
         let manifest_path = run_root.join("snapshot-manifest.json");
         let payload = serde_json::to_vec(&evidence).map_err(|error| error.to_string())?;
-        std::fs::write(&manifest_path, payload).map_err(|error| error.to_string())?;
+        std::fs::write(&manifest_path, payload)?;
         let manifest_ref = self
             .store
-            .reference_for_file(&manifest_path, "application/json".to_owned())
-            .map_err(|error| error.to_string())?;
-        self.store
-            .publish_file(&manifest_ref, &manifest_path)
-            .map_err(|error| error.to_string())?;
+            .reference_for_file(&manifest_path, "application/json".to_owned())?;
+        self.store.publish_file(&manifest_ref, &manifest_path)?;
         Ok((bundle_ref, manifest_ref, evidence))
     }
 
-    fn runner(&self, directory: PathBuf, run_root: &Path) -> GitRunner {
+    /// The canonical digest of the refs that a mirror holds now. Equal digests mean that a new
+    /// snapshot would preserve nothing new.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure when Git cannot list the refs.
+    pub async fn mirror_ref_digest(&self, mirror: &Path) -> Result<String, SnapshotFailure> {
+        let home = self.settings.work_root.join("runner-home");
+        let refs = self
+            .runner(mirror.to_path_buf(), &home, 0)
+            .run(&GitOperation::show_ref())
+            .await
+            .map_err(|error| error.to_string())?;
+        require_success(&refs, "ref enumeration failed")?;
+        let text = std::str::from_utf8(&refs.stdout).map_err(|_| "non-UTF-8 refs")?;
+        Ok(canonical_ref_digest(&parse_refs(text)?))
+    }
+
+    fn runner(&self, directory: PathBuf, run_root: &Path, bytes: u64) -> GitRunner {
         GitRunner::new(RunConfig {
             git_binary: self.settings.git_binary.clone(),
             allowed: vec![Subcommand::Bundle, Subcommand::ShowRef],
             working_directory: directory,
             run_home: run_root.join("runner-home"),
-            deadline: Duration::from_mins(1),
-            stdout_cap_bytes: 64 * 1024,
+            deadline: time_limit_for(bytes),
+            stdout_cap_bytes: REF_LIST_CAP_BYTES,
             stderr_cap_bytes: 64 * 1024,
             credential_helper: PathBuf::from("/usr/bin/false"),
         })
     }
+}
+
+fn require_success(outcome: &RunOutcome, message: &str) -> Result<(), SnapshotFailure> {
+    if outcome.exit_code == 0 {
+        return Ok(());
+    }
+    let mut failure = SnapshotFailure::from(message);
+    if outcome.remote_failure() == RemoteFailure::DiskFull {
+        failure.class = FailureClass::DiskFull;
+    }
+    Err(failure)
 }
 
 fn parse_refs(output: &str) -> Result<Vec<RefEvidence>, String> {
