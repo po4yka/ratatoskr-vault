@@ -804,24 +804,7 @@ Required mounts and dependencies:
 
 Vault should be isolated more strongly than ordinary API services because it runs external processes and handles large untrusted repositories.
 
-## 26. Migration architecture
-
-Migration from legacy Git backup:
-
-1. Import target and mirror metadata.
-2. Map paths to stable target IDs.
-3. Adopt existing bare mirrors without immediate reclone.
-4. Run `git fsck --full` and quarantine failures.
-5. Generate initial manifests and bundles.
-6. Upload and verify off-host snapshots.
-7. Perform restore drills.
-8. Reconcile desired policies from Catalog.
-9. Switch new enrollment to Vault.
-10. Retire legacy workers only after restore acceptance criteria pass.
-
-A legacy mirror is not considered a successful migrated backup until verification and restore evidence exist.
-
-## 27. Architectural invariants
+## 26. Architectural invariants
 
 1. Catalog owns desired policy; Vault owns actual preservation state.
 2. Backup success requires verification and restore evidence.
@@ -839,7 +822,7 @@ A legacy mirror is not considered a successful migrated backup until verificatio
 14. Integrity failure cannot be reported as healthy.
 15. Vault never owns GitHub star/list semantics.
 
-## 28. Evolution
+## 27. Evolution
 
 Initial milestones:
 
@@ -850,7 +833,7 @@ Initial milestones:
 5. S3-compatible off-host upload and checksum verification.
 6. Git LFS collection and restore.
 7. Retention, tombstones, and safe deletion.
-8. Legacy mirror adoption and restore drills.
+8. Scheduled restore drills.
 9. Wiki/releases/issues collectors for `complete_archive`.
 10. Independent verifier tooling and production recovery runbooks.
 

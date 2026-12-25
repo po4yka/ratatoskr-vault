@@ -394,8 +394,8 @@ semantics, hostile fixtures, and rollout/rollback. Existing provider credentials
 
 ## Implementation plan
 
-The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Items
-1–9 are implemented; item 10 remains planned.
+The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). All
+nine items are implemented.
 
 ## Deployment
 
@@ -429,7 +429,7 @@ retention is deterministic, pin-aware, grace-bounded, local-first, and fully jou
 reports are append-only and alert-worthy failure facts are recorded in `git_vault.events`. The
 repository gate is `.github/workflows/ci.yml`; `DEVELOPMENT.md` documents the identical command list.
 
-Not yet implemented: provider-API auxiliary collectors (none approved), legacy adoption (10),
+Not yet implemented: provider-API auxiliary collectors (none approved),
 provider bucket-policy/lifecycle automation, and publishing any fact other than the
 backup-policy acknowledgement and the notification of a user (`vault.target.state_changed.v1` and the alert facts stay in
 `git_vault.events` until their subjects and ACL entries exist). No code claims those
