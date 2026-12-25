@@ -53,8 +53,8 @@ Without the `MIRROR__` section there is no mirror lifecycle.
 
 ## Git
 
-- `GIT__BINARY` is the absolute path of Git, by default `/usr/bin/git`. `GIT__CREDENTIAL_HELPER` is the absolute path of
-  the helper that this repository ships, by default `/usr/local/bin/git-credential-helper`.
+- `GIT__BINARY` is the absolute path of Git, by default `/usr/bin/git`. [Git execution](git-execution.md) names the
+  version that it needs.
 - `GIT__GITHUB_TOKEN` is an optional secret on one line: a fine-grained token with only `Contents: read`. The
   [worker](worker.md) says when it is used.
 
@@ -107,6 +107,19 @@ The `VERIFICATION__` section needs the mirror section.
 - `VERIFICATION__MANIFEST_SIGNING_SEED` is a secret of 64 lowercase hex characters.
 - `VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__<KEY_ID>` needs at least one entry. The key id is a SHA-256
   value and the entry is an Ed25519 public key in 64 lowercase hex characters.
+
+The host can make the key itself. The seed is the last 32 bytes of the private key in DER form, and the public key
+is the last 32 bytes of the public one. The key id is the SHA-256 of those 32 public bytes:
+
+```bash
+umask 077
+openssl genpkey -algorithm ed25519 -outform DER -out key.der
+openssl pkey -inform DER -in key.der -pubout -outform DER | tail -c 32 > key.pub
+tail -c 32 key.der | od -An -tx1 -v | tr -d ' \n'   # MANIFEST_SIGNING_SEED, a secret
+od -An -tx1 -v < key.pub | tr -d ' \n'              # the value of the trusted key
+sha256sum < key.pub                                 # <KEY_ID>
+rm key.der                                          # after the seed is in the configuration
+```
 
 ## Off-host replicas
 

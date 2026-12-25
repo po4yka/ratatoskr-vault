@@ -47,6 +47,9 @@ They need the environment of the service, run beside it and write to stderr.
 
 A snapshot whose deletion has started cannot be pinned any more.
 
+Git starts `ratatoskr-vault git-credential` by itself ([Git execution](git-execution.md)). It is no command for
+the operator, and the usage text does not name it.
+
 ## Background work
 
 The connection to the bus, the outbox relay and the consumer come from the crate `ratatoskr-service-runtime`
@@ -83,6 +86,20 @@ which `deploy/sysusers.d/ratatoskr-vault.conf` declares.
 - It may write only the four data roots that `.env.example` names, and its log.
 - It gives the process 130 seconds to stop, more than any valid configuration needs.
 - The memory, CPU and task limits include the Git processes. They are starting values, not measurements.
+
+## Release artifact
+
+Each commit on `main` that passes the gate and the arm64 smoke test publishes
+`ghcr.io/po4yka/ratatoskr-vault:sha-<full commit SHA>`: the one binary `ratatoskr-vault` for `linux/arm64` and
+glibc 2.36, with `SHA256SUMS`, an SBOM and a build-provenance attestation. The rules are in
+[release-artifacts](https://github.com/po4yka/ratatoskr-workspace/blob/main/docs/specs/release-artifacts.md) of the
+workspace. The `runtime` stage of the `Dockerfile` serves the smoke test only and is not published.
+
+- The smoke test runs on `aarch64`: `check-config`, readiness with a PostgreSQL database and the worker, SIGTERM
+  and exit 0. The Git of Debian 12 gets a login from the binary. It calls neither GitHub nor a replica.
+- The host needs Git, a CA bundle for https, and `/bin/sh`. It needs `git-lfs` only when a policy asks for LFS.
+- The four data roots exist before the first start of the unit, and belong to `ratatoskr-vault` with mode 0700. The
+  unit keeps their parent read-only, so the service cannot create them.
 
 Tests: `services/vault/tests/boot.rs`, `services/vault/tests/policy_bus_process.rs`,
 `services/vault/tests/unit_file.rs`.

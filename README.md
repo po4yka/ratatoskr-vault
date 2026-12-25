@@ -107,7 +107,7 @@ Execution requirements, and where each one lives today:
 - path canonicalization and root confinement — canonicalize-at-use validation against Vault-owned roots; intermediate symlinks leaving a root are refused; mirror paths derive from internal identifiers only;
 - structured stdout/stderr capture with secret redaction — per-stream caps with overflow kills, and captured output scanned against active credential material before it leaves the runner.
 
-Source URLs are validated before use: only `https` and `file` transports are allowed, and option-shaped strings (leading `-`) are refused. Credentials reach Git exclusively through the Git credential-helper contract: the shipped `git-credential-helper` binary reads an owner-only secret file inside an owner-only run directory; secrets never appear in argv or environment, and are deleted when the operation ends.
+Source URLs are validated before use: only `https` and `file` transports are allowed, and option-shaped strings (leading `-`) are refused. Credentials reach Git exclusively through the Git credential-helper contract: the service binary itself, which Git starts as `ratatoskr-vault git-credential`, reads an owner-only secret file inside an owner-only run directory; secrets never appear in argv or environment, and are deleted when the operation ends.
 
 A typical mirror lifecycle uses:
 
@@ -399,6 +399,17 @@ The authoritative sequence is [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATIO
 ## Deployment
 
 Vault connects to the one database of the deployment target, `ratatoskr`, as its own role, `ratatoskr_vault`, and owns the schema `git_vault` in it. Provisioning order on the host: Platform's `deploy/postgres/01-database-and-roles.sql` creates the database; a PostgreSQL administrator then runs this repository's `deploy/postgres/role.sql` (it creates the role without a password and grants `connect` and `create` on `ratatoskr`; the password is set separately with `\password ratatoskr_vault`); `deploy/systemd/vault.conf.example` names the resulting URL, `postgres://ratatoskr_vault:CHANGE-ME@127.0.0.1:5432/ratatoskr`, and the nkey seed `/etc/ratatoskr/vault.nkey`. `deploy/systemd/ratatoskr-vault.service` is the unit and `deploy/sysusers.d/ratatoskr-vault.conf` declares its user. The first start applies `schema.sql` to the database because `git_vault` does not exist yet, and a later start finds the schema and leaves it alone. The `compose.yaml` of this repository, `.env.example` and the examples in `DEVELOPMENT.md` use their own development database `vault` with the role `vault`; that is a development convenience and not the deployment shape.
+
+CI publishes the binary for each commit on `main` as `ghcr.io/po4yka/ratatoskr-vault:sha-<full commit SHA>`, for `linux/arm64` and glibc 2.36. [Service runtime](docs/specs/service-runtime.md#release-artifact) says what the host needs. Verify the artifact before you install it:
+
+```bash
+commit=<full commit SHA>
+image=ghcr.io/po4yka/ratatoskr-vault:sha-$commit
+gh attestation verify "oci://$image" --repo po4yka/ratatoskr-vault --source-digest "$commit" \
+  --signer-workflow po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml
+oras pull "$image" --output artifact
+(cd artifact && sha256sum --check SHA256SUMS)
+```
 
 On the bus the service connects with the inbox prefix `_INBOX_vault`, and `deploy/nats/identity.conf` (the copy of its stanza in the reviewed ACL) lets it subscribe to `_INBOX_vault.>` only. A Vault build and an ACL that disagree on the prefix cannot complete JetStream requests: the call times out, so NATS is reloaded and the services of one snapshot are deployed together.
 

@@ -120,7 +120,6 @@ impl VaultConfig {
             mirror: None,
             git: GitConfig {
                 binary: PathBuf::from("/usr/bin/git"),
-                credential_helper: PathBuf::from("/usr/local/bin/git-credential-helper"),
                 github_token: None,
             },
             snapshots: None,
@@ -314,9 +313,6 @@ pub struct MirrorLifecycleConfig {
 pub struct GitConfig {
     /// `RATATOSKR__GIT__BINARY`. Default `/usr/bin/git`.
     pub binary: PathBuf,
-    /// `RATATOSKR__GIT__CREDENTIAL_HELPER`: the helper that this repository ships. Default
-    /// `/usr/local/bin/git-credential-helper`. Vault uses it only together with the token.
-    pub credential_helper: PathBuf,
     /// SECRET: `RATATOSKR__GIT__GITHUB_TOKEN`, a fine-grained token with `Contents: read` only.
     /// Without it a private repository is degraded and never tried.
     #[serde(default, skip_serializing)]

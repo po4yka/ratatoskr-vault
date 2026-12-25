@@ -5,7 +5,8 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 
 ## Commands
 
-- Typed code builds an argument vector, and Vault starts the binary directly. No shell takes part.
+- Typed code builds an argument vector, and Vault starts the binary directly, without a shell. Only
+  the credential helper runs through a shell, which Git starts ([Credentials](#credentials)).
 - The caller gives the runner a list of allowed subcommands. A subcommand outside the list is refused before a
   process starts. The runner knows `init`, `version`, `fsck`, `fetch`, `rev-list`, `clone`, `show-ref`,
   `bundle`, `ls-remote` and `remote`.
@@ -53,8 +54,15 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 
 ## Credentials
 
-- Git gets a credential only through the helper binary `git-credential-helper` and a secret file for one
-  operation. The helper answers with one `username=` line and one `password=` line and nothing else.
+- Git gets a credential only through a helper and a secret file for one operation. The helper is the service
+  binary itself: Git starts `ratatoskr-vault git-credential <secret file> get`. It reads no configuration,
+  answers with one `username=` line and one `password=` line and nothing else, and ignores `store` and `erase`.
+  Without a file or an action it exits 1 and prints no answer.
+- The service reads its own path once, at its start. A binary that is replaced under a running service is the
+  helper of that service from then on, until the restart.
+- Git starts the helper through `/bin/sh`. When the path of the binary or of the secret file is not absolute, or
+  holds anything but ASCII letters, digits and `/._-+`, the operation is refused with `CredentialWriteFailed`
+  before Git starts.
 - The file has mode 0600, in a run directory that is created with mode 0700, whatever the umask of the host
   is. A run directory that already exists with wider permissions is refused with `CredentialWriteFailed`, and
   Vault does not change its mode.
@@ -93,8 +101,9 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 
 - Git has no code for the reason of a failure, so Vault reads its English messages. The child has `LANG=C.UTF-8` and no
   other locale variable, whatever the host has.
-- The words change between versions. The tests ran with Git 2.43.0 in the development container and with Git 2.56.1 in
-  CI. In 2.56.1 the messages about refs that block each other and about a rate limit are new, and Vault knows both forms.
+- The words change between versions. The tests ran with Git 2.39.5 of Debian 12, with Git 2.43.0 in the development
+  container and with Git 2.56.1 in CI. The host needs Git 2.39.5 or later, because no older one was tried. In 2.56.1
+  the messages about refs that block each other and about a rate limit are new, and Vault knows both forms.
 - A message that Vault does not know counts as `vault.remote.unavailable`. It is tried again and deletes nothing.
 
 ## Wiki probe
@@ -110,7 +119,8 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
 The test suite builds its hostile repositories with a deterministic generator: two builds of one fixture have
 the same commit ids. A repository with blobs of several megabytes passes verification in the default limits.
 
-Tests: `crates/gitrunner/tests/allowlist.rs`, `crates/gitrunner/tests/bounds.rs`,
+Tests: `services/vault/tests/credential_helper.rs`, `crates/gitrunner/tests/allowlist.rs`,
+`crates/gitrunner/tests/bounds.rs`,
 `crates/gitrunner/tests/bundle.rs`, `crates/gitrunner/tests/credentials.rs`,
 `crates/gitrunner/tests/hostile_repositories.rs`, `crates/gitrunner/tests/lfs.rs`,
 `crates/gitrunner/tests/probe.rs`, `crates/gitrunner/tests/wiki.rs`.

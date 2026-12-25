@@ -504,7 +504,6 @@ fn unusable_git_and_snapshot_settings_are_refused_by_name() {
     storage_config(("git.binary", "/usr/bin/git")).expect("the unchanged configuration is valid");
     for change in [
         ("git.binary", "git"),
-        ("git.credential_helper", "helper"),
         ("git.github_token", "two\nlines"),
         ("snapshots.root", "relative"),
         ("snapshots.root", "/srv/vault/inside"),

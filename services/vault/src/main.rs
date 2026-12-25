@@ -18,6 +18,7 @@ use ratatoskr_vault::policy_bus;
 use ratatoskr_vault::read_api::{self, Budgets};
 use ratatoskr_vault::worker::{self, WorkerSettings};
 use ratatoskr_vault_core::config::VaultConfig;
+use ratatoskr_vault_gitrunner::helper;
 use ratatoskr_vault_http::{RuntimeState, Serving};
 
 /// What this deployable contributes to the process lifecycle: connect the database it is
@@ -69,7 +70,9 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
             );
         }
         // The worker reads its work from the database, so it also runs while the bus is down.
-        let worker = WorkerSettings::from_config(config)
+        let service_binary = std::env::current_exe()
+            .map_err(|error| format!("the path of this program cannot be read: {error}"))?;
+        let worker = WorkerSettings::from_config(config, service_binary)
             .zip(database.clone())
             .map(|(settings, database)| worker::start(database, settings, health, window));
         if worker.is_none() {
@@ -110,12 +113,28 @@ impl Drop for AbortOnDrop {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
+    // Git starts this binary to ask for the token. It needs no configuration and no runtime.
+    if let Some((command, rest)) = words.split_first()
+        && command == helper::HELPER_COMMAND
+    {
+        return match helper::answer(rest, &mut std::io::stdin(), &mut std::io::stdout()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => {
+                eprintln!("ratatoskr-vault: {command}: {reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    serve_or_command(&words)
+}
+
+#[tokio::main]
+async fn serve_or_command(words: &[String]) -> ExitCode {
     match words.first().map(String::as_str) {
         None => ratatoskr_vault_http::run(VaultRoutes).await,
         Some("check-config") => ratatoskr_vault_http::check_config(),
-        Some(_) => operator::run(&words).await,
+        Some(_) => operator::run(words).await,
     }
 }

@@ -1,6 +1,6 @@
 //! What the worker is built from: the configuration sections that it needs, and the parts.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,6 +36,8 @@ const MAX_MANIFEST_CHAIN: usize = 100_000;
 pub struct WorkerSettings {
     pub(super) mirror: MirrorLifecycleConfig,
     pub(super) git: GitConfig,
+    /// The binary of this service, which Git starts to ask for the token.
+    pub(super) service_binary: PathBuf,
     pub(super) snapshots: SnapshotsConfig,
     pub(super) retention: RetentionPolicy,
     pub(super) lfs: Option<LfsConfig>,
@@ -58,13 +60,17 @@ pub(super) struct Replica {
 impl WorkerSettings {
     /// The settings of a complete configuration, or nothing when the mirror, the snapshot or the
     /// verification section is missing: a mirror without a checked snapshot is no backup.
+    ///
+    /// `service_binary` is the path of this program, read once at the start: later the file can be
+    /// replaced, and Linux then calls the running program `<path> (deleted)`.
     #[must_use]
-    pub fn from_config(config: &VaultConfig) -> Option<Self> {
+    pub fn from_config(config: &VaultConfig, service_binary: PathBuf) -> Option<Self> {
         let mirror = config.mirror.clone()?;
         Some(Self {
             max_jobs: usize::from(mirror.max_concurrent_operations),
             mirror,
             git: config.git.clone(),
+            service_binary,
             snapshots: config.snapshots.clone()?,
             retention: config.retention.policy(),
             lfs: config.lfs.clone(),
@@ -110,7 +116,7 @@ impl Worker {
                 mirror.work_root.clone(),
                 settings.git.binary.clone(),
             )
-            .with_credential_helper(settings.git.credential_helper.clone())
+            .with_credential_helper(settings.service_binary.clone())
             .with_budgets(mirror.per_mirror_max_bytes, mirror.global_max_bytes),
         )
         .map_err(|error| format!("the mirror roots are not usable: {error:?}"))?;
@@ -149,11 +155,8 @@ impl Worker {
             settings.verification.trusted_manifest_keys()?,
             MAX_MANIFEST_CHAIN,
         );
-        let wiki = WikiCoordinator::new(
-            database.clone(),
-            probe_runner(&settings.git, &mirror.work_root),
-            lifecycle.clone(),
-        );
+        let wiki =
+            WikiCoordinator::new(database.clone(), probe_runner(&settings), lifecycle.clone());
         let replicas = register_replicas(&database, &settings.replicas).await?;
         database
             .retry_after_restart()
@@ -244,15 +247,16 @@ async fn register_replicas(
     Ok(replicas)
 }
 
-fn probe_runner(git: &GitConfig, work_root: &Path) -> GitRunner {
+fn probe_runner(settings: &WorkerSettings) -> GitRunner {
+    let work_root = &settings.mirror.work_root;
     GitRunner::new(RunConfig {
-        git_binary: git.binary.clone(),
+        git_binary: settings.git.binary.clone(),
         allowed: vec![Subcommand::LsRemote],
         working_directory: PathBuf::from(work_root),
         run_home: work_root.join("runner-home"),
         deadline: time_limit_for(0),
         stdout_cap_bytes: ratatoskr_vault_gitrunner::REF_LIST_CAP_BYTES,
         stderr_cap_bytes: 64 * 1024,
-        credential_helper: git.credential_helper.clone(),
+        credential_helper: settings.service_binary.clone(),
     })
 }
