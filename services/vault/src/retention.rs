@@ -18,6 +18,9 @@ use ratatoskr_vault_telemetry::metrics::{
 };
 use uuid::Uuid;
 
+/// The longest claim that the database accepts.
+const LONGEST_CLAIM: Duration = Duration::from_hours(24);
+
 /// Finite execution bounds for retention work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionWorkerSettings {
@@ -253,6 +256,17 @@ impl RetentionWorker {
         stored: &DeletionExecutionReplica,
     ) -> Result<bool, ()> {
         let started = std::time::Instant::now();
+        // The claim must outlive the deletion: a copy of the same object that starts in between
+        // would be deleted right after its upload.
+        let deletion = self
+            .replicas
+            .get(&stored.replica_target_id)
+            .map_or(Duration::ZERO, ReplicaStore::request_timeout);
+        let lease = self
+            .settings
+            .lease
+            .saturating_add(deletion)
+            .min(LONGEST_CLAIM);
         let claim = self
             .database
             .claim_deletion_stage(&StageClaimRequest {
@@ -263,7 +277,7 @@ impl RetentionWorker {
                 replica_target_id: Some(stored.replica_target_id),
                 placement_id: Some(stored.placement_id),
                 lease_owner: Uuid::now_v7(),
-                lease_seconds: self.settings.lease.as_secs(),
+                lease_seconds: lease.as_secs(),
             })
             .await
             .map_err(|_| ())?;

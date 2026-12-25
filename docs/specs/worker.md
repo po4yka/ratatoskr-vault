@@ -54,7 +54,10 @@ transaction that ends a task.
 ## Limits
 
 - At most `RATATOSKR__MIRROR__MAX_CONCURRENT_OPERATIONS` jobs run together, of all tasks, and at most one for a target.
-  At most `RATATOSKR__VERIFICATION__MAX_CONCURRENT` of them are drills.
+  At most `RATATOSKR__VERIFICATION__MAX_CONCURRENT` of them are drills, and at most one is a copy: a slow line takes no
+  more than one job, and the bytes of one target do not share it with those of another.
+- The other tasks of a target wait while its copy runs, which can take the
+  [request timeout](off-host-replication.md) for each artifact.
 - A clone reserves four times the size that the policy names and a fetch twice the size of the mirror, at least 256 MiB
   and at most the per-mirror limit. Without a known size, and after a failure, it reserves the per-mirror limit. When
   less is left in the global budget, it reserves what is left. A run that outgrows a smaller reservation starts once more
@@ -86,7 +89,8 @@ transaction that ends a task.
 ## Restart
 
 - A job holds a lease of 2 minutes and renews it every 30 seconds. A job that loses its lease stops.
-- A clean stop cancels the jobs and returns their work, which is due again at once and counts no failure.
+- A clean stop cancels the jobs and returns their work, which is due again at once and counts no failure. A copy has up
+  to 10 seconds to abort its uploads.
 - Work of a process that died comes back when its lease ends. It counts as a failure with
   `vault.operation.interrupted`, so that work which kills the process does not kill it in a loop.
 - Before the first job, and after every lease of another process has ended, the worker removes the directories and

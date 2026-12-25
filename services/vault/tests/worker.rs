@@ -312,6 +312,60 @@ async fn a_stop_hands_the_work_back_and_costs_no_failure() {
     bench.finish().await;
 }
 
+/// Copies that hang on a slow line. They leave room for the clone of another repository, and a stop
+/// aborts them at once: no part stays in the bucket, and the copy is due again without a failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_copies_hold_up_no_clone_and_no_stop() {
+    let s3 = S3Fixture::start().await;
+    s3.stall_parts();
+    let mut bench = Bench::new().await.with_replica(&s3);
+    for target in bench
+        .config
+        .replicas
+        .iter_mut()
+        .flat_map(|replicas| replicas.targets.values_mut())
+    {
+        target.request_timeout_seconds = 600;
+        target.attempt_timeout_seconds = 600;
+    }
+    let worker = bench.start();
+    // As many repositories as the worker has jobs, and one that comes when all could be copies.
+    for name in ["slow-a", "slow-b", "slow-c", "slow-d"] {
+        bench.repository(name, 1);
+        let target = bench.deliver(name, |_policy| {}).await;
+        wait_for_snapshot(&bench, target).await;
+    }
+    assert!(s3.open_uploads() > 0, "a copy is on its way");
+    bench.repository("late", 1);
+    let late = bench.deliver("late", |_policy| {}).await;
+    wait_for_snapshot(&bench, late).await;
+
+    let stopping = Instant::now();
+    worker.stop().await;
+
+    assert!(stopping.elapsed() < Duration::from_secs(10));
+    assert_eq!(s3.open_uploads(), 0, "{:?}", s3.requests());
+    let (leased, failures, running): (i64, i64, i64) = sqlx::query_as(
+        "select count(lease_owner), coalesce(sum(consecutive_failures), 0)::bigint,
+                (select count(*) from git_vault.replication_attempts where outcome = 'running')
+         from git_vault.target_work",
+    )
+    .fetch_one(bench.fixture.pool())
+    .await
+    .expect("the work rows");
+    assert_eq!((leased, failures, running), (0, 0, 0));
+    bench.finish().await;
+}
+
+/// Waits until a target has a snapshot. A copy may still hold the target after that.
+async fn wait_for_snapshot(bench: &Bench, target: Uuid) {
+    let started = Instant::now();
+    while bench.count(SNAPSHOTS, target).await == 0 {
+        assert!(started.elapsed() < Duration::from_secs(30), "no snapshot");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wiki_is_a_target_of_its_own() {
     let bench = Bench::new().await;

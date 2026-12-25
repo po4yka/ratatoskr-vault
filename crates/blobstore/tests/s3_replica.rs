@@ -114,6 +114,72 @@ async fn delete_requires_verified_remote_absence() {
     let _ignored = std::fs::remove_dir_all(root);
 }
 
+/// The attempt timeout ends one request, not a large object on a slow line. A drill reads the same
+/// object back into a file.
+#[tokio::test]
+async fn a_large_object_may_take_longer_than_one_attempt() {
+    let fixture = S3Fixture::start().await;
+    let root = fixture_root("large-object");
+    std::fs::create_dir_all(&root).expect("fixture root must be created");
+    let (reference, source) = large_file(&root);
+    let mut config = target(fixture.endpoint());
+    config.max_object_bytes = reference.size_bytes;
+    config.request_timeout_seconds = 30;
+    config.attempt_timeout_seconds = 2;
+    let store = ReplicaStore::new("offsite".to_owned(), config).expect("a replica store");
+    // 20 MiB take 2.5 seconds, and 8 MiB take 1 second.
+    fixture.slow_down_gets(8 * 1024 * 1024);
+
+    let placement = store.upload_and_verify(&reference, &source).await;
+
+    assert_eq!(
+        placement.map(|placement| placement.sha256),
+        Ok(reference.sha256.clone())
+    );
+    let restored = root.join("restored.bin");
+    let downloaded = store.download_verified(&reference, &restored).await;
+    assert!(downloaded.is_ok(), "{downloaded:?}");
+    assert_eq!(
+        std::fs::read(&restored).expect("the restored file"),
+        std::fs::read(&source).expect("the source file")
+    );
+    let _ignored = std::fs::remove_dir_all(root);
+}
+
+/// The parts of an upload that nobody aborts stay in the bucket and cost money.
+#[tokio::test]
+async fn a_transfer_that_runs_out_of_time_leaves_no_parts() {
+    let fixture = S3Fixture::start().await;
+    fixture.stall_parts();
+    let root = fixture_root("timeout");
+    std::fs::create_dir_all(&root).expect("fixture root must be created");
+    let (reference, source) = large_file(&root);
+    let mut config = target(fixture.endpoint());
+    config.max_object_bytes = reference.size_bytes;
+    config.request_timeout_seconds = 1;
+    let store = ReplicaStore::new("offsite".to_owned(), config).expect("a replica store");
+
+    let result = store.upload_and_verify(&reference, &source).await;
+
+    assert_eq!(result, Err(ReplicaError::Timeout));
+    assert_eq!(fixture.open_uploads(), 0, "{:?}", fixture.requests());
+    let _ignored = std::fs::remove_dir_all(root);
+}
+
+/// A file of 20 MiB, which is more than two parts.
+fn large_file(root: &std::path::Path) -> (BlobRef, PathBuf) {
+    let bytes: Vec<u8> = (0..=250_u8).cycle().take(20 * 1024 * 1024).collect();
+    let source = root.join("large.bin");
+    std::fs::write(&source, &bytes).expect("the large file must be written");
+    let reference = BlobRef {
+        owner: "ratatoskr-vault".to_owned(),
+        sha256: hex_digest(Sha256::digest(&bytes)),
+        media_type: "application/x-git-bundle".to_owned(),
+        size_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+    };
+    (reference, source)
+}
+
 fn target(endpoint: &str) -> ReplicaTargetConfig {
     let mut targets = BTreeMap::new();
     let target = ReplicaTargetConfig {

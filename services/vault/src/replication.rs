@@ -122,14 +122,16 @@ impl ReplicationWorker {
         self.run_unit_cancellable(unit, receiver).await
     }
 
-    async fn run_unit_cancellable(
+    /// The same as [`Self::run_unit`], until `shutdown` turns true. The transfer then aborts its
+    /// multipart upload, and the claim stays for the recovery.
+    pub async fn run_unit_cancellable(
         &self,
         unit: ReplicationUnit,
         shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> ReplicationUnitOutcome {
         let started = std::time::Instant::now();
         let target_id = unit.replica_target_id.to_string();
-        if !self.accepting.load(Ordering::Acquire) {
+        if !self.accepting.load(Ordering::Acquire) || *shutdown.borrow() {
             observe_attempt(
                 &target_id,
                 ReplicationDiagnosticOutcome::Failed,

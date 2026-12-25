@@ -79,8 +79,9 @@ The first rule that applies decides:
 - A failed stage has the class `local_io`, `remote_verification` or `replica_unavailable`. The plan stays
   incomplete, and a retry goes on without a second effect on finished objects. Once the replica stage has
   begun, the local stage does not run again.
-- Each stage holds a lease of 1 second to 24 hours. An expired one is recorded as `abandoned` and can be
-  claimed again.
+- Each stage holds a lease of 1 second to 24 hours: 10 minutes, and for a replica object also the request
+  timeout of its target, because Vault reads the object before and after the deletion. An expired one is
+  recorded as `abandoned` and can be claimed again.
 
 - A plan that waits only for a replica target that is no longer configured stays in `replica_deleting`. Its local bytes
   are gone and no longer count. It goes on when the target is configured again.

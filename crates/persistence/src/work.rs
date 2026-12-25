@@ -216,6 +216,8 @@ impl Database {
         if end_run(&mut tx, work, end).await?
             && let Some(status) = status
         {
+            // The database may have been away when a part of the run wanted to store its end.
+            forget_unfinished(&mut tx, work.target_id).await?;
             self.settle_alarm(&mut tx, work, status, end).await?;
             judge_target(&mut tx, work.target_id, status).await?;
         }

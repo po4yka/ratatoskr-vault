@@ -104,21 +104,31 @@ The `VERIFICATION__` section needs the mirror section.
   `VERIFICATION__SAMPLE_SIZE`, `VERIFICATION__SCRATCH_BYTE_BUDGET` and
   `VERIFICATION__PER_DRILL_TIMEOUT_SECONDS` are positive.
 - `VERIFICATION__MAX_CONCURRENT` is 1 to 4.
-- `VERIFICATION__MANIFEST_SIGNING_SEED` is a secret of 64 lowercase hex characters.
-- `VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__<KEY_ID>` needs at least one entry. The key id is a SHA-256
-  value and the entry is an Ed25519 public key in 64 lowercase hex characters.
+- `VERIFICATION__MANIFEST_SIGNING_SEED` is a secret of 64 lowercase hex characters. Any 32 bytes are a valid Ed25519
+  seed, so `openssl rand -hex 32` makes one.
+- Vault derives the public key of the seed and always trusts it.
+- `VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__<KEY_ID>` is optional and adds further trusted keys. The key id is a
+  SHA-256 value and the entry is an Ed25519 public key in 64 lowercase hex characters. The own key may be listed too.
 
-The host can make the key itself. The seed is the last 32 bytes of the private key in DER form, and the public key
-is the last 32 bytes of the public one. The key id is the SHA-256 of those 32 public bytes:
+### The seed needs a backup outside the host
+
+The seed signs every manifest, and Vault stores it nowhere. When it is lost:
+
+- A manifest names only the id of its key, so the public key cannot be read back from the stored snapshots, and
+  Vault cannot prove any earlier snapshot. Each check of one fails with `manifest_invalid`, also on an off-host copy.
+- A new seed alone does not help. A new manifest links to the earlier ones of its mirror, so its check fails too.
+- The bundles stay ordinary Git bundles. Git can still restore them by hand, without the proof that Vault wrote them.
+
+To change the seed on purpose, first list the public key of the old one as a trusted key. It is all that the earlier
+manifests need. `key.pub` holds it after these commands, which run in Bash and read the old seed
+from the file `seed`:
 
 ```bash
-umask 077
-openssl genpkey -algorithm ed25519 -outform DER -out key.der
-openssl pkey -inform DER -in key.der -pubout -outform DER | tail -c 32 > key.pub
-tail -c 32 key.der | od -An -tx1 -v | tr -d ' \n'   # MANIFEST_SIGNING_SEED, a secret
-od -An -tx1 -v < key.pub | tr -d ' \n'              # the value of the trusted key
-sha256sum < key.pub                                 # <KEY_ID>
-rm key.der                                          # after the seed is in the configuration
+{ printf 302e020100300506032b657004220420; cat seed; } | tr -d '\n' > key.hex
+printf "$(sed 's/../\\x&/g' key.hex)" | openssl pkey -inform DER -pubout -outform DER | tail -c 32 > key.pub
+sha256sum < key.pub                     # <KEY_ID>
+od -An -tx1 -v < key.pub | tr -d ' \n'  # the entry
+rm key.hex                              # it holds the seed
 ```
 
 ## Off-host replicas
@@ -133,9 +143,11 @@ Each enabled target is `REPLICAS__TARGETS__<TARGET>__` plus these names. A disab
 | `ENABLED`, `REQUIRED` | `true` by default |
 | `ACCESS_KEY`, `SECRET_ACCESS_KEY` | Required secrets |
 | `SESSION_TOKEN` | Optional secret |
-| `CONNECT_TIMEOUT_SECONDS`, `REQUEST_TIMEOUT_SECONDS`, `ATTEMPT_TIMEOUT_SECONDS` | Positive |
-| `MAX_OBJECT_BYTES`, `MAX_BACKLOG_ITEMS`, `MAX_BACKLOG_BYTES` | Positive |
-| `MAX_CONCURRENT` | 1 to 4 |
+| `CONNECT_TIMEOUT_SECONDS` | Positive, by default 5 |
+| `REQUEST_TIMEOUT_SECONDS` | Positive, by default 10800 (3 hours). The whole transfer of one artifact, so 10 GiB need about 2 MB/s for the upload and the read-back together |
+| `ATTEMPT_TIMEOUT_SECONDS` | Positive, by default 60. One request, which carries at most 8 MiB. It ends a dead connection |
+| `MAX_OBJECT_BYTES`, `MAX_BACKLOG_ITEMS`, `MAX_BACKLOG_BYTES` | Positive. By default 21474836480 (20 GiB), 64 and 42949672960 (40 GiB) |
+| `MAX_CONCURRENT` | 1 to 4, by default 2 |
 
 The S3 client is built from these values only. Vault never reads credential files, instance metadata,
 container metadata or a credential chain of the provider.

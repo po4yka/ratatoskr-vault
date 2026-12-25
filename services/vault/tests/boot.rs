@@ -15,6 +15,7 @@
 
 use figment::Figment;
 use figment::providers::Serialized;
+use ratatoskr_vault::worker::WorkerSettings;
 use ratatoskr_vault_core::config::{self, VaultConfig};
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use secrecy::ExposeSecret as _;
@@ -208,9 +209,67 @@ fn load_example(pairs: &[(String, String)]) -> VaultConfig {
             .unwrap_or_else(|| panic!("{key} is not a RATATOSKR__ variable"))
             .to_lowercase()
             .replace("__", ".");
+        // The environment provider reads a number the same way.
+        let Ok(value) = value.parse::<figment::value::Value>();
         figment = figment.merge(Serialized::default(&path, value));
     }
     config::load_from(figment).expect("the shipped example must load and validate")
+}
+
+/// The example with the one placeholder filled that is no text for the loader to accept.
+fn filled_example(text: &str) -> Vec<(String, String)> {
+    let mut pairs = environment_file_pairs(text);
+    let seed = "RATATOSKR__VERIFICATION__MANIFEST_SIGNING_SEED";
+    for (_, value) in pairs.iter_mut().filter(|(key, _)| key == seed) {
+        assert_eq!(value, "CHANGE-ME", "a placeholder, never a real secret");
+        *value = "5a".repeat(32);
+    }
+    pairs
+}
+
+fn check_config(pairs: &[(String, String)]) -> std::process::Output {
+    Command::new(built_binary())
+        .arg("check-config")
+        .env_clear()
+        .envs(pairs.iter().map(|(key, value)| (key, value)))
+        .output()
+        .expect("check-config must run")
+}
+
+/// An off-host copy needs six values; the limits have defaults.
+#[test]
+fn a_replica_target_needs_only_its_address_and_its_keys() {
+    let text = std::fs::read_to_string(shipped_example()).expect("the example is readable");
+    let mut pairs = filled_example(&text);
+    for (name, value) in [
+        ("ENDPOINT", "https://s3.example.invalid"),
+        ("BUCKET", "vault-fixtures"),
+        ("REGION", "fixture-1"),
+        ("KEY_PREFIX", "vault"),
+        ("ACCESS_KEY", "fixture-access"),
+        ("SECRET_ACCESS_KEY", "fixture-secret"),
+    ] {
+        pairs.push((
+            format!("RATATOSKR__REPLICAS__TARGETS__OFFSITE__{name}"),
+            value.to_owned(),
+        ));
+    }
+    let output = check_config(&pairs);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+    assert!(!report.contains("fixture-secret"), "{report}");
+    let compact: String = report.split_whitespace().collect();
+    for limit in [
+        "connect_timeout_seconds:5,",
+        "request_timeout_seconds:10800,",
+        "attempt_timeout_seconds:60,",
+        "max_object_bytes:21474836480,",
+        "max_backlog_items:64,",
+        "max_backlog_bytes:42949672960,",
+        "max_concurrent:2,",
+    ] {
+        assert!(compact.contains(limit), "{limit}\n{report}");
+    }
 }
 
 /// `deploy/systemd/vault.conf.example` is loadable and sets what the flow needs (XR-021
@@ -227,9 +286,14 @@ fn the_shipped_example_loads() {
         path.display()
     );
     let text = std::fs::read_to_string(&path).expect("the example is readable");
-    let pairs = environment_file_pairs(&text);
+    let pairs = filled_example(&text);
 
     let loaded = load_example(&pairs);
+    assert!(
+        WorkerSettings::from_config(&loaded, built_binary()).is_some(),
+        "the deployed service mirrors repositories, and does not only answer its probes"
+    );
+    assert_eq!(loaded.snapshot_budget_shortfall(), None);
     assert_eq!(loaded.admin.bind.to_string(), "127.0.0.1:9570");
     let bus = loaded.bus.expect("the example enables the bus");
     assert_eq!(bus.url, "nats://127.0.0.1:4222");
@@ -243,13 +307,14 @@ fn the_shipped_example_loads() {
         "the database credential is a placeholder, never a real secret"
     );
 
+    // An example that nobody filled in does not start.
+    assert_eq!(
+        check_config(&environment_file_pairs(&text)).status.code(),
+        Some(78)
+    );
+
     // The same variables as a process environment, through the binary's own loader.
-    let mut check = Command::new(built_binary());
-    check.arg("check-config").env_clear();
-    for (key, value) in &pairs {
-        check.env(key, value);
-    }
-    let output = check.output().expect("check-config must run");
+    let output = check_config(&pairs);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -272,7 +337,7 @@ fn role_file() -> PathBuf {
 #[test]
 fn the_example_names_the_shared_database_and_the_role_file_exists() {
     let text = std::fs::read_to_string(shipped_example()).expect("the example is readable");
-    let loaded = load_example(&environment_file_pairs(&text));
+    let loaded = load_example(&filled_example(&text));
     let database = loaded.database.expect("the bus needs a database");
     assert_eq!(
         database.url.expose_secret(),

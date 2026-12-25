@@ -16,6 +16,8 @@
     reason = "the helper returns the loader's own Result; boxing would only move the lint"
 )]
 
+use std::collections::BTreeMap;
+
 use figment::providers::Serialized;
 use ratatoskr_vault_core::config::{self, ConfigError, VaultConfig};
 use secrecy::ExposeSecret as _;
@@ -290,8 +292,6 @@ fn lfs_settings_require_absolute_binary_and_finite_bounded_limits() {
 
 #[test]
 fn verification_policy_rejects_zero_budgets_overlapping_roots_and_bad_keys() {
-    use std::collections::BTreeMap;
-
     let signing_seed_canary = "not-a-valid-secret-signing-seed";
     let error = config::load_from(
         config::figment()
@@ -566,5 +566,72 @@ fn the_read_routes_listen_on_a_loopback_address_of_their_own() {
     ] {
         let report = bind(address).expect_err(address).report();
         assert!(report.contains("RATATOSKR__API__BIND"), "{report}");
+    }
+}
+
+/// A configuration whose signing seed is 32 times `byte`, with `listed` as the further trusted keys.
+fn signing_config(byte: u8, listed: &BTreeMap<String, String>) -> config::VerificationConfig {
+    let verification = serde_json::json!({
+        "scratch_root": "/srv/scratch",
+        "verification_frequency_seconds": 86_400,
+        "drill_frequency_seconds": 604_800,
+        "sample_size": 4,
+        "scratch_byte_budget": 1024,
+        "max_concurrent": 2,
+        "per_drill_timeout_seconds": 300,
+        "manifest_signing_seed": format!("{byte:02x}").repeat(32),
+    });
+    let mut figment = config::figment()
+        .merge(Serialized::default(
+            "mirror",
+            serde_json::json!({
+                "root": "/srv/vault",
+                "work_root": "/srv/work",
+                "per_mirror_max_bytes": 1024,
+                "global_max_bytes": 4096,
+            }),
+        ))
+        .merge(Serialized::default("verification", verification));
+    if !listed.is_empty() {
+        figment = figment.merge(Serialized::default(
+            "verification.trusted_manifest_public_keys",
+            listed,
+        ));
+    }
+    config::load_from(figment)
+        .expect("a seed is enough")
+        .verification
+        .expect("the section is set")
+}
+
+/// Any 32 bytes are a seed, so the host can take them from its random source.
+#[test]
+fn the_key_of_the_signing_seed_is_always_trusted() {
+    let hex = |bytes: &[u8]| {
+        let digits: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        digits.concat()
+    };
+    let earlier = BTreeMap::new();
+    for byte in [0x00, 0x5a, 0xff] {
+        let verification = signing_config(byte, &earlier);
+        let own = verification
+            .manifest_signing_key()
+            .expect("every seed makes a key")
+            .verification_key();
+        let trusted = verification.trusted_manifest_keys().expect("valid keys");
+        assert_eq!(trusted.as_slice(), std::slice::from_ref(&own));
+
+        // Listed again beside the key of an earlier seed: each is trusted once.
+        let old = signing_config(0x11, &earlier)
+            .manifest_signing_key()
+            .expect("a key")
+            .verification_key();
+        let listed = [&own, &old]
+            .map(|key| (key.key_id.clone(), hex(&key.public_key)))
+            .into();
+        let trusted = signing_config(byte, &listed)
+            .trusted_manifest_keys()
+            .expect("valid keys");
+        assert_eq!(trusted, [own, old]);
     }
 }

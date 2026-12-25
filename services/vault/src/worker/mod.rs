@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use ratatoskr_service_runtime::{Attempt, BoxError, Supervisor};
 use ratatoskr_vault_blobstore::LocalBlobStore;
+use ratatoskr_vault_blobstore::replica::ABORT_TIMEOUT;
 use ratatoskr_vault_core::error::{FailureClass, VaultError};
 use ratatoskr_vault_http::RuntimeState;
 use ratatoskr_vault_persistence::{ClaimedWork, Database, WorkEnd, WorkTask};
@@ -54,6 +55,9 @@ struct Worker {
     verifier: ArtifactVerifier,
     wiki: WikiCoordinator,
     replicas: Vec<Replica>,
+    /// One target at a time copies: more would only share the same line, and a slow line must not
+    /// take the jobs of the mirrors.
+    copies: Arc<Semaphore>,
     drills: Arc<Semaphore>,
     scratch: Budget,
     new_snapshots: Budget,
@@ -154,7 +158,17 @@ impl Worker {
             else {
                 break;
             };
-            jobs.spawn(Arc::clone(self).hold_and_run(work, stop.child_token()));
+            // Taken here and not in the job, so that the next claim already counts this one.
+            let permit = match work.task {
+                WorkTask::Copy => Arc::clone(&self.copies).try_acquire_owned().ok(),
+                WorkTask::Drill => Arc::clone(&self.drills).try_acquire_owned().ok(),
+                _ => None,
+            };
+            let job = Arc::clone(self).hold_and_run(work, stop.child_token());
+            jobs.spawn(async move {
+                let _permit = permit;
+                job.await;
+            });
         }
         Ok(())
     }
@@ -162,11 +176,13 @@ impl Worker {
     /// The tasks that may start now.
     fn open_tasks(&self) -> Vec<WorkTask> {
         let limited = *self.quiet_until() > Instant::now();
+        let copies = self.copies.available_permits() > 0;
         let drills = self.drills.available_permits() > 0;
         WorkTask::ALL
             .into_iter()
             .filter(|task| match task {
                 WorkTask::Mirror => !limited,
+                WorkTask::Copy => copies,
                 WorkTask::Drill => drills,
                 _ => true,
             })
@@ -225,12 +241,21 @@ impl Worker {
     ) -> Option<WorkEnd> {
         let worker = Arc::clone(self);
         let runtime = tokio::runtime::Handle::current();
+        // A copy sees the same token and aborts its uploads first. Every other job is just dropped.
+        let last_words = match work.task {
+            WorkTask::Copy => ABORT_TIMEOUT,
+            _ => Duration::ZERO,
+        };
         let job = tokio::task::spawn_blocking(move || {
             runtime.block_on(async move {
+                let stopped = async {
+                    cancel.cancelled().await;
+                    tokio::time::sleep(last_words).await;
+                };
                 tokio::select! {
                     biased;
-                    () = cancel.cancelled() => None,
-                    end = worker.job(&work) => Some(end),
+                    () = stopped => None,
+                    end = worker.job(&work, &cancel) => (!cancel.is_cancelled()).then_some(end),
                 }
             })
         });
@@ -260,11 +285,11 @@ impl Worker {
         }
     }
 
-    async fn job(&self, work: &ClaimedWork) -> WorkEnd {
+    async fn job(&self, work: &ClaimedWork, cancel: &CancellationToken) -> WorkEnd {
         let result = match work.task {
             WorkTask::Mirror => self.mirror(work).await,
             WorkTask::Verify => self.verify(work).await,
-            WorkTask::Copy => self.copy(work).await,
+            WorkTask::Copy => self.copy(work, cancel).await,
             WorkTask::Drill => self.drill(work).await,
             WorkTask::Retention => self.retention(work).await,
         };

@@ -9,11 +9,14 @@ How Vault copies snapshot artifacts to S3-compatible storage and proves that the
   `sha256/<2 hex>/<64 hex>`, so it depends only on the content.
 - Vault first reads the remote object. If it already holds the right bytes, there is no upload. An existing
   object is never overwritten.
-- An upload streams in parts of 8 MiB. Vault then downloads the object again and compares the SHA-256 and the
-  length. Only this comparison creates a verified placement. A provider response, an ETag or a metadata check
+- An upload streams in parts of 8 MiB. Vault then downloads the object again, also in parts of 8 MiB, and
+  compares the SHA-256 and the length. Only this comparison creates a verified placement. A provider response, an ETag or a metadata check
   is never enough.
-- The request timeout covers the whole unit: check, upload and second download. A request is retried at most
-  twice.
+- The request timeout covers the whole unit: check, upload and second download. The attempt timeout covers one
+  request with its response, which is one part, so a dead connection ends long before the unit. A request is
+  retried at most twice.
+- A unit that does not end aborts its multipart upload, for up to 10 seconds. The next pass starts from the
+  first byte.
 
 ## Work selection
 
@@ -30,8 +33,10 @@ How Vault copies snapshot artifacts to S3-compatible storage and proves that the
 
 ## Attempts and placements
 
-- One artifact and target have at most one running attempt, with a lease. An expired attempt becomes
-  `abandoned` with the class `lease_expired`, and a new attempt can start.
+- One artifact and target have at most one running attempt, with a lease of the request timeout and 1 minute.
+  An expired attempt becomes `abandoned` with the class `lease_expired`, and a new attempt can start.
+- Nothing waits for that lease in the normal case. The end of a job, its return at a stop, and the recovery of
+  a job whose process died (2 minutes) all end the running attempts of the target in the same way.
 - Each end of an attempt is stored once and never rewritten. A new verification adds an attempt and moves the
   last-verified time of the placement forward.
 - The inventory holds the target name, the endpoint origin, the bucket, the prefix and the placements. A
@@ -49,8 +54,8 @@ How Vault copies snapshot artifacts to S3-compatible storage and proves that the
 
 - A replica failure changes only the off-host state. Vault never deletes, rewrites or stops local snapshots
   because a replica is unavailable. Replication does not share its permits with local work.
-- At a shutdown the worker takes no new unit, aborts a multipart upload, and waits for a finite time. After
-  that it stops the transfer. The attempt stays `running` until its lease ends, and is then recovered.
+- At a shutdown the worker takes no new unit and stops each transfer at once, wherever it is. It aborts the
+  multipart upload, for up to 10 seconds, and returns the copy, which is due again and counts no failure.
 
 ## Deletion of a replica object
 

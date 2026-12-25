@@ -139,7 +139,8 @@ operands and are never cleanup targets.
 The `RATATOSKR__VERIFICATION__*` section configures positive verification/drill frequencies, sample
 size, aggregate scratch-byte budget, concurrency and per-drill timeout. Selection is deterministic;
 due work that exceeds capacity or bytes is explicitly deferred, not reported as success or failure.
-Signing seed diagnostics are structurally redacted and trusted public keys are explicit.
+Signing seed diagnostics are structurally redacted. The key of the seed is always trusted, and further
+trusted public keys are explicit.
 
 Terminal verification and drill reports are append-only rows. A failure records
 `vault.snapshot.verification_failed.v1` or `vault.restore.failed.v1` in the same PostgreSQL
@@ -155,7 +156,7 @@ ceilings, and concurrency. Access key, secret key, and optional session token ar
 secret values; Vault does not read provider profiles or metadata-service credentials. HTTPS is
 mandatory except for loopback test endpoints.
 
-Vault streams bundles and manifests with multipart upload, then performs a full GET and recomputes
+Vault streams bundles and manifests with multipart upload, then reads the whole object back and recomputes
 the immutable size and SHA-256 before recording placement. Attempts and target observations are
 append-only/current inventory in `schema.sql`; credentials and provider response text are never
 persisted. Missing required placements degrade only the off-host component of snapshot health.

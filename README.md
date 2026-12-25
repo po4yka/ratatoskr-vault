@@ -229,9 +229,10 @@ Initial backends:
 - S3-compatible storage for off-host copies.
 
 The implemented S3 adapter uses explicit endpoint/bucket/region configuration and environment-only
-credentials, path-style content-derived keys, bounded multipart PUT, and full GET size/SHA-256
-verification. Required replica convergence is tracked separately from immutable local verification;
-an outage degrades off-host health without blocking local snapshot, verification, or restore work.
+credentials, path-style content-derived keys, bounded multipart PUT, and size/SHA-256 verification of
+the whole object, read back in ranges. Required replica convergence is tracked separately from
+immutable local verification; an outage degrades off-host health without blocking local snapshot,
+verification, or restore work.
 The worker bounds admitted items, aggregate bytes, concurrency, request time, and recoverable leases.
 Vault can delete an exact persisted replica key only through an authorized retention plan and
 proves absence after DELETE. It still does not configure bucket lifecycle rules.
@@ -440,4 +441,5 @@ in `services/vault/src/policy_bus` verifies the Edge-provisioned durable
 `ratatoskr_vault_backup_policy`, a command ledger makes a redelivery a no-op, and an ack-gated relay
 publishes exactly one `vault.backup_policy.acknowledged.v1` per policy version. The bus identity is
 `deploy/nats/identity.conf`; its nkey seed is `/etc/ratatoskr/vault.nkey`, named by
-`RATATOSKR__BUS__NKEY_SEED_PATH`. The worker needs the storage settings of `.env.example` on top.
+`RATATOSKR__BUS__NKEY_SEED_PATH`. `deploy/systemd/vault.conf.example` also holds the storage settings
+of the worker.

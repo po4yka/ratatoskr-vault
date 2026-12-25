@@ -1,7 +1,6 @@
 //! The tasks that prove a snapshot: the check of its bytes, its copies and its restore drill.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt as _;
@@ -9,6 +8,7 @@ use ratatoskr_vault_core::error::FailureClass;
 use ratatoskr_vault_core::snapshot::{BlobRef, LfsEvidence, LfsObjectEvidence};
 use ratatoskr_vault_gitrunner::time_limit_for;
 use ratatoskr_vault_persistence::{ClaimedWork, DrillCandidate, WorkEnd, WorkTask};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::settings::Replica;
@@ -65,10 +65,14 @@ impl Worker {
     }
 
     /// Copies what each replica target misses or what was not read back for a drill interval.
-    pub(super) async fn copy(&self, work: &ClaimedWork) -> Result<WorkEnd, JobFailure> {
+    pub(super) async fn copy(
+        &self,
+        work: &ClaimedWork,
+        cancel: &CancellationToken,
+    ) -> Result<WorkEnd, JobFailure> {
         let mut more = false;
         for replica in &self.replicas {
-            more |= self.copy_to(work.target_id, replica).await?;
+            more |= self.copy_to(work.target_id, replica, cancel).await?;
         }
         Ok(WorkEnd::Succeeded {
             next: if more {
@@ -80,7 +84,12 @@ impl Worker {
     }
 
     /// Copies one admitted window and says whether more is due.
-    async fn copy_to(&self, target_id: Uuid, replica: &Replica) -> Result<bool, JobFailure> {
+    async fn copy_to(
+        &self,
+        target_id: Uuid,
+        replica: &Replica,
+        cancel: &CancellationToken,
+    ) -> Result<bool, JobFailure> {
         let config = &replica.config;
         let age = self.settings.verification.drill_frequency_seconds;
         let due = self
@@ -116,17 +125,27 @@ impl Worker {
             HashMap::from([(replica.id, replica.store.clone())]),
             ReplicationWorkerSettings {
                 max_concurrent: transfers,
-                // The upload and the read-back each end within the request deadline.
-                lease: Duration::from_secs(config.request_timeout_seconds.saturating_mul(2) + 60),
+                // The request timeout covers the whole unit. After a crash nothing waits for this
+                // lease: the recovery of the job ends the attempts of its target.
+                lease: Duration::from_secs(config.request_timeout_seconds.saturating_add(60)),
             },
         );
         let more = admitted.len() < due.len()
             || u32::try_from(due.len()).is_ok_and(|items| items == config.max_backlog_items);
-        let outcomes: Vec<_> = futures_util::stream::iter(admitted)
-            .map(|unit| copier.run_unit(unit))
+        let (halt, halted) = tokio::sync::watch::channel(false);
+        let running = futures_util::stream::iter(admitted)
+            .map(|unit| copier.run_unit_cancellable(unit, halted.clone()))
             .buffer_unordered(transfers)
-            .collect()
-            .await;
+            .collect::<Vec<_>>();
+        tokio::pin!(running);
+        let outcomes = tokio::select! {
+            outcomes = &mut running => outcomes,
+            () = cancel.cancelled() => {
+                // Each transfer still aborts its multipart upload.
+                halt.send_replace(true);
+                running.await
+            }
+        };
         if outcomes
             .iter()
             .any(|outcome| *outcome != ReplicationUnitOutcome::Verified)
@@ -142,10 +161,6 @@ impl Worker {
     pub(super) async fn drill(&self, work: &ClaimedWork) -> Result<WorkEnd, JobFailure> {
         let settings = &self.settings.verification;
         let frequency = Duration::from_secs(settings.drill_frequency_seconds);
-        let _permit = Arc::clone(&self.drills)
-            .acquire_owned()
-            .await
-            .map_err(|_| FailureClass::DependencyUnavailable)?;
         let Some(candidate) = self.database.drill_candidate(work.target_id).await? else {
             // No snapshot has a passed check. The check reports that, not the drill.
             return Ok(WorkEnd::Later {

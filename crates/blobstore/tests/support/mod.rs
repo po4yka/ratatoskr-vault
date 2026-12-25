@@ -19,6 +19,8 @@ struct FixtureState {
     requests: Mutex<Vec<String>>,
     corrupt_gets: AtomicBool,
     retain_deletes: AtomicBool,
+    stall_parts: AtomicBool,
+    get_bytes_per_second: AtomicU64,
     sequence: AtomicU64,
 }
 
@@ -81,6 +83,24 @@ impl S3Fixture {
         self.state.objects.lock().map_or(0, |objects| objects.len())
     }
 
+    /// How many multipart uploads hold parts that nobody completed or aborted.
+    pub(crate) fn open_uploads(&self) -> usize {
+        self.state.uploads.lock().map_or(0, |uploads| uploads.len())
+    }
+
+    /// Never answers an uploaded part, like a line that is too slow.
+    pub(crate) fn stall_parts(&self) {
+        self.state.stall_parts.store(true, Ordering::Release);
+    }
+
+    /// Answers each object GET as late as a line of this speed carries its bytes.
+    #[allow(dead_code, reason = "not every test binary needs a slow line")]
+    pub(crate) fn slow_down_gets(&self, bytes_per_second: u64) {
+        self.state
+            .get_bytes_per_second
+            .store(bytes_per_second, Ordering::Release);
+    }
+
     /// Corrupts the next successful object GET without changing stored fixture bytes.
     pub(crate) fn corrupt_next_get(&self) {
         self.state.corrupt_gets.store(true, Ordering::Release);
@@ -137,21 +157,7 @@ async fn handle(State(state): State<Arc<FixtureState>>, request: Request<Body>) 
                 Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
             }
         }
-        Method::GET => match state.objects.lock() {
-            Ok(objects) => objects.get(&key).map_or_else(
-                || response(StatusCode::NOT_FOUND, Body::empty()),
-                |bytes| {
-                    let mut returned = bytes.to_vec();
-                    if state.corrupt_gets.swap(false, Ordering::AcqRel)
-                        && let Some(first) = returned.first_mut()
-                    {
-                        *first ^= 0xff;
-                    }
-                    object_response(StatusCode::OK, Bytes::from(returned))
-                },
-            ),
-            Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
-        },
+        Method::GET => get_object(&state, &key, request.headers().get("range")).await,
         Method::HEAD => match state.objects.lock() {
             Ok(objects) if objects.contains_key(&key) => response(StatusCode::OK, Body::empty()),
             Ok(_) => response(StatusCode::NOT_FOUND, Body::empty()),
@@ -159,6 +165,50 @@ async fn handle(State(state): State<Arc<FixtureState>>, request: Request<Body>) 
         },
         _ => response(StatusCode::METHOD_NOT_ALLOWED, Body::empty()),
     }
+}
+
+/// Answers a GET of a whole object or of one `bytes=<first>-<last>` range.
+async fn get_object(
+    state: &FixtureState,
+    key: &str,
+    range: Option<&axum::http::HeaderValue>,
+) -> Response<Body> {
+    let stored = match state.objects.lock() {
+        Ok(objects) => objects.get(key).cloned(),
+        Err(_) => return response(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
+    };
+    let Some(stored) = stored else {
+        return response(StatusCode::NOT_FOUND, Body::empty());
+    };
+    let range = range
+        .and_then(|value| value.to_str().ok()?.strip_prefix("bytes=")?.split_once('-'))
+        .and_then(|(first, last)| Some((first.parse().ok()?, last.parse::<usize>().ok()?)));
+    let (first, end) = range.map_or((0, stored.len()), |(first, last)| {
+        (first, stored.len().min(last + 1))
+    });
+    let Some(wanted) = stored.get(first..end) else {
+        return response(StatusCode::RANGE_NOT_SATISFIABLE, Body::empty());
+    };
+    let mut returned = wanted.to_vec();
+    if state.corrupt_gets.swap(false, Ordering::AcqRel)
+        && let Some(byte) = returned.first_mut()
+    {
+        *byte ^= 0xff;
+    }
+    let speed = state.get_bytes_per_second.load(Ordering::Acquire);
+    let length = u64::try_from(returned.len()).expect("a fixture length");
+    if let Some(millis) = (length * 1000).checked_div(speed) {
+        tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+    }
+    let mut answer = object_response(StatusCode::OK, Bytes::from(returned));
+    if range.is_some() {
+        *answer.status_mut() = StatusCode::PARTIAL_CONTENT;
+        let covered = format!("bytes {first}-{}/{}", end.saturating_sub(1), stored.len());
+        answer
+            .headers_mut()
+            .insert("content-range", covered.parse().expect("a header"));
+    }
+    answer
 }
 
 async fn delete_objects(state: &FixtureState, body: Body) -> Response<Body> {
@@ -229,6 +279,9 @@ async fn upload_part(
     let Ok(bytes) = to_bytes(body, 64 * 1024 * 1024).await else {
         return response(StatusCode::BAD_REQUEST, Body::empty());
     };
+    if state.stall_parts.load(Ordering::Acquire) {
+        std::future::pending::<()>().await;
+    }
     match state.uploads.lock() {
         Ok(mut uploads) => match uploads.get_mut(upload_id) {
             Some(upload) if upload.key == key => {
