@@ -30,7 +30,10 @@ The first rule that applies decides:
 
 ## Pins
 
-- A pin comes from an `operator` or a `user`. One active pin of either source is enough.
+- A pin comes from an `operator`, from a `user`, or from Vault itself with the source `replaced_history`. One active pin
+  of any source is enough. Nothing sets a pin of a `user` yet.
+- Vault pins the last snapshot before the source [replaced its whole history](notifications.md), at most one for a target.
+- An operator lists, sets and releases pins with the [commands of the binary](service-runtime.md).
 - An active pin blocks an automatic deletion plan and every stage of one, also under quota pressure and for a
   target that left the policy. The refusal is recorded as `protected_pinned`.
 - A pin ends only by an explicit, recorded unpin. The history stays queryable. A later evaluation can then

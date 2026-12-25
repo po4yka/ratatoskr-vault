@@ -40,6 +40,9 @@ const WAIT_FOR_ROOM: Duration = Duration::from_mins(5);
 /// How long Vault asks the provider for nothing after it refused a call as one too many.
 const QUIET_AFTER_RATE_LIMIT: Duration = Duration::from_mins(15);
 
+/// How often the ids of users go that no alarm needs any more.
+const TIDY_EVERY: Duration = Duration::from_mins(1);
+
 /// Everything that a job needs. The jobs share it.
 #[derive(Debug)]
 struct Worker {
@@ -95,7 +98,14 @@ impl Worker {
         let _stop_jobs = stop.clone().drop_guard();
         let mut jobs = JoinSet::new();
         let mut alone = false;
+        let mut tidy_at = Instant::now();
         while !stop.is_cancelled() {
+            if tidy_at <= Instant::now() {
+                tidy_at = Instant::now() + TIDY_EVERY;
+                if let Err(error) = self.database.tidy_alarms().await {
+                    tracing::warn!(?error, "the finished alarms could not be removed");
+                }
+            }
             match self.fill(owner, &mut alone, &mut jobs, &stop).await {
                 Ok(()) => attempt.component.ready(),
                 Err(error) => {

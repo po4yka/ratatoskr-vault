@@ -17,10 +17,13 @@ Private repository content, credentials, host filesystem/network, Git process in
 - **Source from a message:** a policy carries an owner and a name and never a URL. Vault builds the
   address itself, and Git gets it after `--`.
 - **Personal data:** `target_users` holds user ids, which only decide who sees a mirror. They are in no
-  log, metric, event or append-only row, and a policy without a user removes the id. Vault does not
+  log, metric, recorded event or append-only row, and a policy without a user removes the id. A
+  notification needs its recipient: `raised_alarms` holds the id while a problem lasts, and the outbox
+  until a week after the publication. Vault does not
   consume the account erasure yet; that contract stays unwired until several users exist.
-- **Another repository under an old name:** Vault takes the new refs, and the earlier snapshots stay.
-  It cannot tell this case from a forced push that replaced every commit.
+- **Another repository under an old name:** Vault takes the new refs, pins the last snapshot before
+  and tells the users. It cannot tell this case from a forced push that replaced every commit. One pin
+  for each target, so that a hostile source cannot fill the disk.
 - **Corrupt/tampered backup:** cryptographic hashes, Git verification, immutable replicas, manifest comparison, restore drills.
 - **Off-host credential/endpoint abuse:** credentials exist only in environment-backed secret fields; endpoints reject user information/query/fragment and plaintext non-loopback HTTP; object keys derive only from immutable digests.
 - **Remote outage or stalled multipart:** independent finite worker permits/deadlines, bounded durable backlog, closed failure classes, cooperative multipart abort, expiring recoverable leases, and unchanged local verification evidence.

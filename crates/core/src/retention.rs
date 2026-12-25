@@ -64,6 +64,8 @@ pub enum PinSource {
     Operator,
     /// An upstream user-directed action.
     User,
+    /// Vault itself, for the last snapshot before the source replaced its whole history.
+    ReplacedHistory,
 }
 
 impl PinSource {
@@ -73,6 +75,7 @@ impl PinSource {
         match self {
             Self::Operator => "operator",
             Self::User => "user",
+            Self::ReplacedHistory => "replaced_history",
         }
     }
 }

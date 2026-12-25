@@ -14,13 +14,7 @@ pub(crate) async fn judge_target(
     target_id: Uuid,
     status: TargetStatus,
 ) -> Result<(), VaultError> {
-    if matches!(
-        status,
-        TargetStatus::Paused
-            | TargetStatus::Excluded
-            | TargetStatus::Deleting
-            | TargetStatus::Deleted
-    ) {
+    if !status.is_active() {
         return Ok(());
     }
     let evidence = evidence(connection, target_id)

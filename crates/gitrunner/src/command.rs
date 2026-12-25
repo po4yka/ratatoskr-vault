@@ -78,6 +78,8 @@ pub struct GitOperation {
     /// the credential helper answers for.
     source: Option<crate::SourceUrl>,
     credentials: Option<crate::credentials::Credentials>,
+    /// What the child reads. When it is empty, stdin stays open and nothing comes.
+    input: Vec<u8>,
 }
 
 impl GitOperation {
@@ -110,6 +112,10 @@ impl GitOperation {
         self.credentials.as_ref()
     }
 
+    pub(crate) fn input(&self) -> &[u8] {
+        &self.input
+    }
+
     /// `git version`.
     #[must_use]
     pub fn version() -> Self {
@@ -118,6 +124,7 @@ impl GitOperation {
             arguments: Vec::new(),
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -129,6 +136,7 @@ impl GitOperation {
             arguments: vec![std::ffi::OsString::from("--full")],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -144,6 +152,7 @@ impl GitOperation {
             ],
             source: Some(source.clone()),
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -166,6 +175,7 @@ impl GitOperation {
             arguments: vec![std::ffi::OsString::from("--all")],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -180,6 +190,7 @@ impl GitOperation {
             ],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -197,7 +208,36 @@ impl GitOperation {
             ],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
+    }
+
+    /// `git rev-list --max-parents=0 --stdin` — the first commits of the history that leads to
+    /// these objects.
+    ///
+    /// The object ids go to the stdin of Git, one in each line. Nothing is built from a word that
+    /// is not a full hexadecimal id, because Git also reads options there.
+    #[must_use]
+    pub fn first_commits<'a>(objects: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut input = Vec::new();
+        for object in objects {
+            let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+            if !matches!(object.len(), 40 | 64) || !object.bytes().all(hex) {
+                return None;
+            }
+            input.extend_from_slice(object.as_bytes());
+            input.push(b'\n');
+        }
+        (!input.is_empty()).then(|| Self {
+            subcommand: Subcommand::RevList,
+            arguments: vec![
+                std::ffi::OsString::from("--max-parents=0"),
+                std::ffi::OsString::from("--stdin"),
+            ],
+            source: None,
+            credentials: None,
+            input,
+        })
     }
 
     /// `git clone --mirror -- <source> <destination>` — the initial mirror operation.
@@ -219,6 +259,7 @@ impl GitOperation {
             ],
             source: Some(source.clone()),
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -230,6 +271,7 @@ impl GitOperation {
             arguments: Vec::new(),
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -245,6 +287,7 @@ impl GitOperation {
             ],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -256,6 +299,7 @@ impl GitOperation {
             arguments: vec![std::ffi::OsString::from("--bare")],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -270,6 +314,7 @@ impl GitOperation {
             ],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -284,6 +329,7 @@ impl GitOperation {
             ],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -298,6 +344,7 @@ impl GitOperation {
             ],
             source: Some(source.clone()),
             credentials: None,
+            input: Vec::new(),
         }
     }
 
@@ -316,6 +363,7 @@ impl GitOperation {
             ],
             source: None,
             credentials: None,
+            input: Vec::new(),
         }
     }
 }

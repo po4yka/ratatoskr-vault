@@ -107,6 +107,60 @@ pub(crate) async fn apply_target_retention_transition(
     }
 }
 
+/// Creates or returns one active pin of a snapshot that the transaction holds.
+pub(crate) async fn insert_pin(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    (target_id, snapshot_id): (Uuid, Uuid),
+    source: PinSource,
+    source_reference: &str,
+    correlation_id: Uuid,
+) -> Result<Uuid, VaultError> {
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "insert into git_vault.snapshot_pins
+             (pin_id, snapshot_id, source, source_reference, correlation_id, pinned_at)
+         values ($1, $2, $3, $4, $5, now())
+         on conflict (snapshot_id, source, source_reference) where revoked_at is null
+         do nothing
+         returning pin_id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(snapshot_id)
+    .bind(source.as_str())
+    .bind(source_reference)
+    .bind(correlation_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(storage_failure)?;
+    let Some(pin_id) = inserted else {
+        return sqlx::query_scalar(
+            "select pin_id from git_vault.snapshot_pins
+             where snapshot_id = $1 and source = $2 and source_reference = $3
+               and revoked_at is null",
+        )
+        .bind(snapshot_id)
+        .bind(source.as_str())
+        .bind(source_reference)
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(storage_failure);
+    };
+    append_audit(
+        transaction,
+        AuditEntry {
+            target_id,
+            snapshot_id: Some(snapshot_id),
+            evaluation_id: None,
+            plan_id: None,
+            event_kind: "pin",
+            reason: source.as_str(),
+            outcome: "active",
+            correlation_id,
+        },
+    )
+    .await?;
+    Ok(pin_id)
+}
+
 impl Database {
     /// Creates or returns one active source-scoped snapshot pin and appends its audit event.
     ///
@@ -128,7 +182,8 @@ impl Database {
         }
         let mut transaction = self.pool().begin().await.map_err(storage_failure)?;
         let target_id: Option<Uuid> = sqlx::query_scalar(
-            "select target_id from git_vault.snapshots where snapshot_id = $1 for update",
+            "select target_id from git_vault.snapshots
+             where snapshot_id = $1 and status not in ('expired', 'deleted') for update",
         )
         .bind(snapshot_id)
         .fetch_optional(&mut *transaction)
@@ -137,53 +192,14 @@ impl Database {
         let target_id = target_id.ok_or(VaultError::InvalidDelivery {
             field: "snapshot_id",
         })?;
-        let proposed = Uuid::now_v7();
-        let inserted: Option<Uuid> = sqlx::query_scalar(
-            "insert into git_vault.snapshot_pins
-                 (pin_id, snapshot_id, source, source_reference, correlation_id, pinned_at)
-             values ($1, $2, $3, $4, $5, now())
-             on conflict (snapshot_id, source, source_reference) where revoked_at is null
-             do nothing
-             returning pin_id",
+        let pin_id = insert_pin(
+            &mut transaction,
+            (target_id, snapshot_id),
+            source,
+            source_reference,
+            correlation_id,
         )
-        .bind(proposed)
-        .bind(snapshot_id)
-        .bind(source.as_str())
-        .bind(source_reference)
-        .bind(correlation_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(storage_failure)?;
-        let pin_id = match inserted {
-            Some(pin_id) => {
-                append_audit(
-                    &mut transaction,
-                    AuditEntry {
-                        target_id,
-                        snapshot_id: Some(snapshot_id),
-                        evaluation_id: None,
-                        plan_id: None,
-                        event_kind: "pin",
-                        reason: source.as_str(),
-                        outcome: "active",
-                        correlation_id,
-                    },
-                )
-                .await?;
-                pin_id
-            }
-            None => sqlx::query_scalar(
-                "select pin_id from git_vault.snapshot_pins
-                 where snapshot_id = $1 and source = $2 and source_reference = $3
-                   and revoked_at is null",
-            )
-            .bind(snapshot_id)
-            .bind(source.as_str())
-            .bind(source_reference)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(storage_failure)?,
-        };
+        .await?;
         transaction.commit().await.map_err(storage_failure)?;
         Ok(pin_id)
     }

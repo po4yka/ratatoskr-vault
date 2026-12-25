@@ -13,11 +13,14 @@
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+mod alarms;
 mod health;
+mod history;
 mod lfs_collection;
 mod messaging;
 mod mirror_lifecycle;
 mod moves;
+mod pins;
 mod policy_lane;
 mod replication;
 mod restore_verification;
@@ -42,6 +45,7 @@ use uuid::Uuid;
 pub use crate::lfs_collection::LfsCollectionTerminal;
 pub use crate::messaging::{ACKNOWLEDGEMENT_SUBJECT, POLICY_COMMAND_SUBJECT};
 pub use crate::mirror_lifecycle::QuotaReservationOutcome;
+pub use crate::pins::{ListedPin, ListedSnapshot};
 pub use crate::policy_lane::{PolicyCommandOutcome, PolicyDecisionRecord, RecordedDecision};
 pub use crate::replication::{
     DueReplicationUnit, ReplicaTargetObservation, StoredReplicaPlacement,

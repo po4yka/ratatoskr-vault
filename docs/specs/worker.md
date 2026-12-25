@@ -41,9 +41,8 @@ to it.
   login before is `degraded` with `vault.repository.unavailable` instead: it is gone or became private.
 - A source that is gone keeps its mirror and its snapshots, and its checks, copies and drills go on.
 - A repository that the policy no longer names is `excluded`: no task runs for it, and nothing is deleted.
-- Known limit: when every commit of a repository was replaced, Vault cannot tell a forced push from another repository
-  that took the name. It takes the new refs and builds a new snapshot. The earlier snapshots go by the
-  [retention rules](retention-deletion.md) then, like all others.
+- When every commit of a repository was replaced, Vault takes the new refs and builds a new snapshot. It keeps the last
+  snapshot before and [tells the users](notifications.md).
 
 ## Health
 
@@ -58,7 +57,9 @@ transaction that ends a task.
   At most `RATATOSKR__VERIFICATION__MAX_CONCURRENT` of them are drills.
 - A clone reserves four times the size that the policy names and a fetch twice the size of the mirror, at least 256 MiB
   and at most the per-mirror limit. Without a known size, and after a failure, it reserves the per-mirror limit. When
-  less is left in the global budget, it reserves what is left.
+  less is left in the global budget, it reserves what is left. A run that outgrows a smaller reservation starts once more
+  with all the room that it may have. A repository above the per-mirror limit, and a snapshot above
+  `RATATOSKR__SNAPSHOTS__MAX_BUNDLE_BYTES`, fail with `vault.repository.too_large`.
 - A job waits 5 minutes when running jobs hold the room that it needs. When stored data holds it, the target is
   `degraded` with `vault.storage.quota_exceeded`, and the other targets go on.
 - A snapshot counts as large as its mirror against `RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES`, and a drill as large as the
@@ -71,6 +72,7 @@ transaction that ends a task.
 
 ## Failures
 
+- [Notifications](notifications.md) says which failures the users hear of.
 - A deletion that fails on this host has the class `vault.dependency.unavailable`, and one that fails at a replica
   target `vault.remote.unavailable`. The next run goes on where it stopped.
 - A failure is stored with its class, the number of failures in a row and the time of the first one. It delays only its

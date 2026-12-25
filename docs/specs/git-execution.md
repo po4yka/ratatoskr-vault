@@ -10,7 +10,8 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
   process starts. The runner knows `init`, `version`, `fsck`, `fetch`, `rev-list`, `clone`, `show-ref`,
   `bundle`, `ls-remote` and `remote`.
 - Ref names, object ids and Git output are opaque data. They never become part of a command, a path or a
-  storage key. A ref name with shell metacharacters survives byte for byte.
+  storage key. One command reads object ids from its stdin, `rev-list` for the first commits, and only full
+  hexadecimal ids get there. A ref name with shell metacharacters survives byte for byte.
 
 ## Source URLs
 

@@ -51,7 +51,7 @@ pub struct DrillCandidate {
 }
 
 /// The rows that still stand for stored bytes.
-const LIVE: &str = "status not in ('failed', 'quarantined', 'expired', 'deleted')";
+pub(crate) const LIVE: &str = "status not in ('failed', 'quarantined', 'expired', 'deleted')";
 
 impl Database {
     /// The mirror row of a target.

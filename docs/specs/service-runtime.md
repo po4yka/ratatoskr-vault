@@ -19,19 +19,32 @@ The order is fixed:
 - An unreachable database stops the start, and the process never reports readiness.
 - A bus that is down does not stop the start. The process serves its endpoints, is not ready, and tries the
   connection again after 1, 2, 4 seconds and so on, up to 30 seconds.
-- The binary runs the admin endpoints, the policy lane and the [worker](worker.md). The retention workflow is library
-  code, and nothing schedules it yet.
+- The binary runs the admin endpoints, the policy lane and the [worker](worker.md). The worker also runs
+  the retention of snapshots.
 
 ## Exit codes
 
 | Code | Reason |
 | --- | --- |
-| 0 | A clean stop after SIGTERM or SIGINT, or a valid `check-config` |
-| 1 | Telemetry does not start, the database cannot be reached or prepared, or a listener does not bind |
+| 0 | A clean stop after SIGTERM or SIGINT, a valid `check-config`, or a command that was carried out |
+| 1 | Telemetry does not start, the database cannot be reached or prepared, a listener does not bind, or a command names something that does not exist |
+| 64 | The arguments are not understood. Nothing starts |
 | 78 | The configuration is invalid. A report without values goes to stderr and no listener is bound |
 
 `ratatoskr-vault check-config` loads and validates the environment and prints the effective configuration to
 stderr with every secret redacted, or the failure report. It binds nothing.
+
+## Commands for the operator
+
+They need the environment of the service, run beside it and write to stderr.
+
+| Command | Does |
+| --- | --- |
+| `ratatoskr-vault pins <owner/name or target id>` | Lists the snapshots of a repository and its wiki that still have their bytes, with the active pins |
+| `ratatoskr-vault pin <snapshot id> <reason>` | Pins a snapshot as `operator` and prints the id of the pin. The reason has at most 255 bytes and no control character |
+| `ratatoskr-vault unpin <pin id>` | Releases a pin of any source. The next retention pass can plan the snapshot, with a new grace |
+
+A snapshot whose deletion has started cannot be pinned any more.
 
 ## Background work
 

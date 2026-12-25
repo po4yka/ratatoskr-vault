@@ -99,8 +99,10 @@ pub enum FailureClass {
     AuthRequired,
     /// The repository is gone, renamed beyond recognition, or inaccessible to the credential.
     RepositoryUnavailable,
-    /// A disk quota or storage reservation was hit; continuing would exhaust the host.
+    /// The storage that all targets share is spent; continuing would exhaust the host.
     QuotaExceeded,
+    /// The repository or one of its files is larger than one repository may be.
+    RepositoryTooLarge,
     /// The repository uses a configuration this policy does not preserve (an unsupported filter,
     /// an unsafe submodule).
     UnsupportedSource,
@@ -129,7 +131,7 @@ pub enum FailureClass {
 impl FailureClass {
     /// Every class, grouped transient-first. The array length is the documented count, so adding
     /// a variant without updating it does not compile.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::RemoteUnavailable,
         Self::RateLimited,
         Self::DiskFull,
@@ -138,6 +140,7 @@ impl FailureClass {
         Self::AuthRequired,
         Self::RepositoryUnavailable,
         Self::QuotaExceeded,
+        Self::RepositoryTooLarge,
         Self::UnsupportedSource,
         Self::SourceUnknown,
         Self::CollectorUnsupported,
@@ -181,6 +184,7 @@ impl FailureClass {
             Self::AuthRequired => "vault.auth.required",
             Self::RepositoryUnavailable => "vault.repository.unavailable",
             Self::QuotaExceeded => "vault.storage.quota_exceeded",
+            Self::RepositoryTooLarge => "vault.repository.too_large",
             Self::UnsupportedSource => "vault.source.unsupported",
             Self::SourceUnknown => "vault.source.unknown",
             Self::CollectorUnsupported => "vault.collector.unsupported",
@@ -208,6 +212,7 @@ impl FailureClass {
             Self::AuthRequired
             | Self::RepositoryUnavailable
             | Self::QuotaExceeded
+            | Self::RepositoryTooLarge
             | Self::UnsupportedSource
             | Self::SourceUnknown
             | Self::CollectorUnsupported => FailureGroup::ActionRequired,

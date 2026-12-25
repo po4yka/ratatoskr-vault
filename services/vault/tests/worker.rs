@@ -16,9 +16,95 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bench::s3_support::S3Fixture;
-use bench::{Bench, PASSED_DRILLS, SNAPSHOTS, commit, git, policy};
+use bench::{Bench, MIB, PASSED_DRILLS, SNAPSHOTS, commit, git, policy};
 use ratatoskr_vault_persistence::{WorkEnd, WorkTask};
 use uuid::Uuid;
+
+/// The titles of the notifications that wait for the bus.
+async fn notifications(bench: &Bench) -> Vec<String> {
+    sqlx::query_scalar(
+        "select payload->'payload'->>'title' from git_vault.outbox
+         where subject = 'evt.platform.notification.raised.v1' order by position",
+    )
+    .fetch_all(bench.fixture.pool())
+    .await
+    .expect("the outbox")
+}
+
+/// The first run with a policy that is much larger than the disk: the small ones are preserved, the
+/// rest is degraded, and the user hears of it once and by name only of the repository that alone is
+/// too large.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_that_does_not_fit_raises_one_notification_for_its_cause() {
+    let mut bench = Bench::new().await;
+    let user = Uuid::now_v7();
+    let limits = bench.config.mirror.as_mut().expect("the mirror section");
+    limits.per_mirror_max_bytes = MIB;
+    limits.global_max_bytes = MIB + MIB / 4;
+    let huge = bench.repository("huge", 1);
+    let mut noise = 1_u64;
+    let bytes: Vec<u8> = std::iter::repeat_with(|| {
+        noise = noise
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (noise >> 56) as u8
+    })
+    .take(3 * 1024 * 1024)
+    .collect();
+    std::fs::write(huge.join("noise"), bytes).expect("a large file");
+    commit(&huge, "large");
+    let deliver = async |name: &str| {
+        bench
+            .deliver(name, |policy| policy.repository.user_ids = vec![user])
+            .await
+    };
+    let huge = deliver("huge").await;
+    for number in 0..50 {
+        let name = format!("small-{number}");
+        bench.repository(&name, 1);
+        deliver(&name).await;
+    }
+    let worker = bench.start();
+    bench
+        .wait_for(huge, "degraded", Some("vault.repository.too_large"))
+        .await;
+    let started = Instant::now();
+    loop {
+        // A clone that finds no room because of the other clones comes back after 5 minutes.
+        sqlx::query(
+            "update git_vault.target_work set due_at = now()
+             where task = 'mirror' and lease_owner is null and due_at < now() + interval '5 min'",
+        )
+        .execute(bench.fixture.pool())
+        .await
+        .expect("the wait ends");
+        let open: i64 = sqlx::query_scalar(
+            "select count(*) from git_vault.targets where status not in ('healthy', 'degraded')",
+        )
+        .fetch_one(bench.fixture.pool())
+        .await
+        .expect("the open targets");
+        if open == 0 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "{open} open");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    worker.stop().await;
+    let refused: i64 = sqlx::query_scalar(
+        "select count(*) from git_vault.targets
+         where degraded_reason = 'vault.storage.quota_exceeded'",
+    )
+    .fetch_one(bench.fixture.pool())
+    .await
+    .expect("the refused targets");
+    assert!((2..50).contains(&refused), "{refused} did not fit");
+    let mut titles = notifications(&bench).await;
+    titles.sort();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(titles.iter().any(|title| title.contains("po4yka/huge")));
+    bench.finish().await;
+}
 
 /// The plan check of the program: after the loss of the source, of the mirror and of every local
 /// blob, the copy in S3 alone gives the repository back.
@@ -446,5 +532,101 @@ async fn a_rate_limit_pauses_every_clone_and_not_only_the_refused_one() {
     worker.stop().await;
     let calls = std::fs::read_to_string(bench.root.join("limited-git.log")).expect("the calls");
     assert!((1..=4).contains(&calls.lines().count()), "{calls}");
+    bench.finish().await;
+}
+
+/// The active automatic pins: the snapshot, the pin, and the number of the snapshot by age.
+async fn protections(bench: &Bench, target: Uuid) -> Vec<(Uuid, Uuid, i64)> {
+    sqlx::query_as(
+        "select snapshot_id, pin_id, number from git_vault.snapshot_pins
+         join (select snapshot_id, row_number() over (order by created_at) as number
+               from git_vault.snapshots where target_id = $1) numbered using (snapshot_id)
+         where source = 'replaced_history' and revoked_at is null",
+    )
+    .bind(target)
+    .fetch_all(bench.fixture.pool())
+    .await
+    .expect("the pins")
+}
+
+/// Only the owner can tell a forced push from another repository under the same name. The branch
+/// that the new repository does not have stays in the mirror and must not hide the replacement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_that_was_replaced_is_told_once() {
+    let bench = Bench::new().await;
+    let user = Uuid::now_v7();
+    let source = bench.repository("replaced", 2);
+    git(&["branch", "only-in-the-old-one"], &source);
+    let target = bench
+        .deliver("replaced", |policy| {
+            policy.repository.user_ids = vec![user];
+        })
+        .await;
+    let worker = bench.start();
+    bench.wait_for(target, "healthy", None).await;
+
+    // Neither a rewritten branch nor a branch with its own first commit replaces the history.
+    git(&["reset", "-q", "--hard", "HEAD~1"], &source);
+    commit(&source, "rewritten");
+    git(&["checkout", "-q", "--orphan", "pages"], &source);
+    commit(&source, "page");
+    git(&["checkout", "-q", "main"], &source);
+    bench.run_again(target, WorkTask::Mirror).await;
+    assert_eq!(notifications(&bench).await, Vec::<String>::new());
+
+    std::fs::remove_dir_all(&source).expect("the old repository goes");
+    let source = bench.repository("replaced", 0);
+    commit(&source, "another project");
+    bench.run_again(target, WorkTask::Mirror).await;
+    let told = notifications(&bench).await;
+    assert_eq!(told, ["The history of po4yka/replaced was replaced"]);
+    let protected = protections(&bench, target).await;
+    assert_eq!(protected.len(), 1);
+    let (snapshot, pin, number) = protected[0];
+    assert_eq!(number, 2, "the last snapshot before the replacement");
+    let message: String =
+        sqlx::query_scalar("select payload->'payload'->>'message' from git_vault.outbox")
+            .fetch_one(bench.fixture.pool())
+            .await
+            .expect("the notification");
+    assert!(message.contains(&snapshot.to_string()), "{message}");
+    assert!(message.contains(&format!("ratatoskr-vault unpin {pin}")));
+
+    commit(&source, "goes on");
+    bench.run_again(target, WorkTask::Mirror).await;
+    assert_eq!(notifications(&bench).await.len(), 1);
+    assert_eq!(bench.count(SNAPSHOTS, target).await, 4);
+
+    // A repository that replaces its history all the time is told once in 30 days.
+    for (days, news) in [(29, 1), (31, 2)] {
+        std::fs::remove_dir_all(&source).expect("the old repository goes");
+        let source = bench.repository("replaced", 0);
+        commit(&source, &format!("after {days} days"));
+        sqlx::query("update git_vault.mirrors set replaced_at = now() - $1 * interval '1 day'")
+            .bind(days)
+            .execute(bench.fixture.pool())
+            .await
+            .expect("time passes");
+        bench.run_again(target, WorkTask::Mirror).await;
+        assert_eq!(notifications(&bench).await.len(), news);
+        // The first one is the valuable one, and a hostile source must not fill the disk.
+        assert_eq!(protections(&bench, target).await, protected);
+    }
+    bench.run_again(target, WorkTask::Retention).await;
+
+    // After a person released it, the next replacement protects and tells again.
+    let database = &bench.fixture.database;
+    database
+        .revoke_snapshot_pin(pin, Uuid::now_v7())
+        .await
+        .expect("the release");
+    std::fs::remove_dir_all(&source).expect("the old repository goes");
+    let source = bench.repository("replaced", 0);
+    commit(&source, "after the release");
+    bench.run_again(target, WorkTask::Mirror).await;
+    assert_eq!(notifications(&bench).await.len(), 3);
+    assert_ne!(protections(&bench, target).await, protected);
+    bench.wait_for(target, "healthy", None).await;
+    worker.stop().await;
     bench.finish().await;
 }

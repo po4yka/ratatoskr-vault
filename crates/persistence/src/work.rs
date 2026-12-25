@@ -216,6 +216,7 @@ impl Database {
         if end_run(&mut tx, work, end).await?
             && let Some(status) = status
         {
+            self.settle_alarm(&mut tx, work, status, end).await?;
             judge_target(&mut tx, work.target_id, status).await?;
         }
         tx.commit().await.map_err(storage)
@@ -288,6 +289,7 @@ impl Database {
                 && let Some(status) = status
             {
                 forget_unfinished(&mut tx, work.target_id).await?;
+                self.settle_alarm(&mut tx, &work, status, end).await?;
                 judge_target(&mut tx, work.target_id, status).await?;
             }
             tx.commit().await.map_err(storage)?;
@@ -372,7 +374,8 @@ pub(crate) async fn ensure_work(
          from governing cross join unnest($2::text[]) as task
          on conflict (target_id, task) do update
              set due_at = now(), policy_revision = excluded.policy_revision,
-                 consecutive_failures = 0, failure_class = null, failing_since = null
+                 consecutive_failures = 0, failure_class = null, failing_since = null,
+                 alarm = case when $3 then null else work.alarm end
              where $3 or exists (
                  select 1 from git_vault.desired_state_revisions known, governing
                  where known.target_id = $1 and known.policy_revision = work.policy_revision
