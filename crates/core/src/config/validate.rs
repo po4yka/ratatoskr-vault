@@ -411,13 +411,6 @@ fn git_violations(config: &VaultConfig) -> Vec<Violation> {
             rule: "must be the absolute path of the git executable",
         });
     }
-    if !config.git.credential_helper.is_absolute() {
-        found.push(Violation {
-            key: "git.credential_helper",
-            env_var: "RATATOSKR__GIT__CREDENTIAL_HELPER",
-            rule: "must be the absolute path of the shipped git-credential-helper",
-        });
-    }
     let unusable = config.git.github_token.as_ref().is_some_and(|token| {
         let token = token.expose_secret();
         token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic())

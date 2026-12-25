@@ -112,10 +112,10 @@ Source URLs accept only `https` and `file` schemes and must not begin with `-`. 
 Credentials travel out of band through the Git credential-helper contract:
 
 ```text
-git -c credential.helper=<path-to-git-credential-helper> <secret-file-path> fetch …
+git -c 'credential.https://github.com.helper=/usr/local/bin/ratatoskr-vault git-credential <secret-file-path>' fetch …
 ```
 
-The helper binary (`ratatoskr-vault-gitrunner` ships it as `git-credential-helper`) reads an owner-only secret file inside an owner-only run directory and answers the credential protocol on stdout. Secrets never appear in argv or environment blocks; captured output is scanned against active secret material before leaving the runner; the secret file is deleted when the operation ends. The trade-off — a brief `0600` file instead of fd passing — is recorded in the change design because fd inheritance beyond stdio is not expressible under the `unsafe` ban.
+The helper is the service binary itself, with the hidden command `git-credential`. It reads an owner-only secret file inside an owner-only run directory and answers the credential protocol on stdout. Secrets never appear in argv or environment blocks; captured output is scanned against active secret material before leaving the runner; the secret file is deleted when the operation ends. The trade-off — a brief `0600` file instead of fd passing — is recorded in the change design because fd inheritance beyond stdio is not expressible under the `unsafe` ban.
 
 LFS-enabled targets additionally use the absolute configured `git-lfs` binary through closed
 version/fetch-all/list-all-long/fsck operations, a constructed environment, run-owned staging,

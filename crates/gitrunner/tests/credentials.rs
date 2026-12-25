@@ -1,8 +1,7 @@
-//! The credential-helper contract, proven end to end.
+//! What a Git command with a credential may show: a path, and never the credential.
 //!
-//! The shipped helper is exercised exactly as Git would exercise it: secret file path as the
-//! single argument, the operation URL on standard input terminated by a blank line, and one
-//! `username=` plus one `password=` line expected back — nothing else.
+//! The helper itself is the service binary, so `services/vault/tests/credential_helper.rs` tests it
+//! with the real Git.
 
 #![allow(
     clippy::expect_used,
@@ -13,50 +12,11 @@
 
 mod support;
 
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use ratatoskr_vault_gitrunner::{
     Credentials, GitOperation, GitRunner, RunConfig, SourceUrl, Subcommand,
 };
-
-#[test]
-fn helper_answers_credential_protocol_from_secret_file() {
-    let root = support::TempRoot::new("cred");
-    let secret_file = root.path().join("secret");
-    std::fs::write(&secret_file, "username=u\npassword=s\n").expect("secret must be writable");
-    std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o600))
-        .expect("permissions must be set");
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_git-credential-helper"))
-        .arg(&secret_file)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the helper binary must spawn");
-
-    let mut stdin = child.stdin.take().expect("helper stdin must be piped");
-    stdin
-        .write_all(b"url=https://example.com/repo.git\n\n")
-        .expect("the request must be writable");
-    drop(stdin);
-
-    let output = child.wait_with_output().expect("the helper must run");
-
-    assert!(
-        output.status.success(),
-        "helper failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "username=u\npassword=s\n",
-        "the helper must answer with exactly one username line and one password line"
-    );
-}
 
 #[tokio::test]
 async fn secret_material_absent_from_argv_and_environment() {
@@ -79,7 +39,7 @@ async fn secret_material_absent_from_argv_and_environment() {
         deadline: std::time::Duration::from_secs(10),
         stdout_cap_bytes: 256 * 1024,
         stderr_cap_bytes: 128 * 1024,
-        credential_helper: PathBuf::from("/opt/vault/bin/git-credential-helper"),
+        credential_helper: PathBuf::from("/opt/vault/bin/ratatoskr-vault"),
     });
 
     // Structural half: the audit preview must wire the helper through ARGV words, never through

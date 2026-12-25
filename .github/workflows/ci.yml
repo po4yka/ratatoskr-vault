@@ -166,3 +166,145 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check
+
+  # The artifact the deployment runs, built for the architecture it runs on, and started once.
+  #
+  # The gate above certifies an x86-64 build. The target is `aarch64` with glibc 2.36
+  # (`ratatoskr-workspace/docs/DEPLOYMENT_TARGET.md`), so this job builds the Dockerfile natively on
+  # an arm64 runner and answers the one question the suite cannot: does the thing we ship start on
+  # the thing we ship it to. A native runner, not QEMU: this repository is public, so GitHub's arm64
+  # runners cost nothing, and emulating the build takes hours.
+  artifact:
+    name: linux/arm64 artifact
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job reads the tree and pushes nothing, so the checkout credential is left behind
+          # in .git/config for no reason. Deny by default applies to the token too.
+          persist-credentials: false
+
+      - name: Build the image
+        run: |
+          docker build \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --tag ratatoskr-vault:ci .
+
+      # The deployable set, exactly. `export` is the stage `ratatoskr-workspace`'s
+      # reusable-release-artifact workflow publishes; its check refuses a binary no unit starts as
+      # firmly as a missing one.
+      - name: The export stage holds exactly the Vault service, for aarch64
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --target export \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --output "type=local,dest=$RUNNER_TEMP/export" .
+          actual=$(python3 -c 'import os, sys; print(" ".join(sorted(os.listdir(sys.argv[1]))))' "$RUNNER_TEMP/export")
+          if [ "$actual" != "ratatoskr-vault" ]; then
+            echo "::error::the export stage holds '$actual', expected 'ratatoskr-vault'"
+            exit 1
+          fi
+          file "$RUNNER_TEMP/export/ratatoskr-vault" | tee /dev/stderr | grep -q 'ARM aarch64'
+
+      # The binary is also the credential helper of Git (docs/specs/git-execution.md). Here the Git of
+      # Debian 12 asks the shipped binary for a login. The secret is a fixture, and no host is called.
+      - name: The Git of the target gets a login from the artifact
+        run: |
+          set -euo pipefail
+          answer=$(docker run --rm --entrypoint sh ratatoskr-vault:ci -ec '
+            git --version >&2
+            umask 077
+            printf "username=fixture\npassword=fixture-password\n" > /tmp/secret
+            printf "protocol=https\nhost=example.com\n\n" |
+              GIT_TERMINAL_PROMPT=0 git \
+                -c "credential.https://example.com.helper=/usr/local/bin/ratatoskr-vault git-credential /tmp/secret" \
+                credential fill')
+          grep -qx 'username=fixture' <<< "$answer"
+          grep -qx 'password=fixture-password' <<< "$answer"
+
+      # Start, ready, SIGTERM, exit 0, against the real artifact. Vault applies its own `schema.sql`,
+      # and the worker runs with all four storage roots. No policy asks for a repository, so nothing
+      # calls GitHub, and no replica and no broker is configured. `--network host` for both, so every
+      # address is 127.0.0.1 as in the unit.
+      - name: The artifact serves and stops cleanly
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke-db --network host \
+            -e POSTGRES_USER=vault -e POSTGRES_PASSWORD=vault -e POSTGRES_DB=vault \
+            -e POSTGRES_INITDB_ARGS="--locale-provider=icu --icu-locale=und-x-icu --encoding=UTF8" \
+            postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          for _ in $(seq 1 60); do
+            if docker exec smoke-db pg_isready -h 127.0.0.1 -U vault -d vault >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          # A throwaway signing key, made as docs/specs/configuration.md describes.
+          openssl genpkey -algorithm ed25519 -outform DER -out "$RUNNER_TEMP/key.der"
+          openssl pkey -inform DER -in "$RUNNER_TEMP/key.der" -pubout -outform DER |
+            tail -c 32 > "$RUNNER_TEMP/key.pub"
+          hex() { od -An -tx1 -v | tr -d ' \n'; }
+          key_id=$(sha256sum < "$RUNNER_TEMP/key.pub" | cut -d' ' -f1)
+          cat > "$RUNNER_TEMP/smoke.env" <<ENV
+          RATATOSKR__ADMIN__BIND=127.0.0.1:9570
+          RATATOSKR__API__BIND=127.0.0.1:8093
+          RATATOSKR__DATABASE__URL=postgres://vault:vault@127.0.0.1:5432/vault
+          RATATOSKR__MIRROR__ROOT=/data/vault
+          RATATOSKR__MIRROR__WORK_ROOT=/data/vault-work
+          RATATOSKR__MIRROR__PER_MIRROR_MAX_BYTES=1048576
+          RATATOSKR__MIRROR__GLOBAL_MAX_BYTES=4194304
+          RATATOSKR__SNAPSHOTS__ROOT=/data/vault-snapshots
+          RATATOSKR__SNAPSHOTS__MAX_BUNDLE_BYTES=1048576
+          RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES=16777216
+          RATATOSKR__VERIFICATION__SCRATCH_ROOT=/data/vault-restore-scratch
+          RATATOSKR__VERIFICATION__VERIFICATION_FREQUENCY_SECONDS=86400
+          RATATOSKR__VERIFICATION__DRILL_FREQUENCY_SECONDS=604800
+          RATATOSKR__VERIFICATION__SAMPLE_SIZE=4
+          RATATOSKR__VERIFICATION__SCRATCH_BYTE_BUDGET=4194304
+          RATATOSKR__VERIFICATION__MAX_CONCURRENT=2
+          RATATOSKR__VERIFICATION__PER_DRILL_TIMEOUT_SECONDS=300
+          RATATOSKR__VERIFICATION__MANIFEST_SIGNING_SEED=$(tail -c 32 "$RUNNER_TEMP/key.der" | hex)
+          RATATOSKR__VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__${key_id}=$(hex < "$RUNNER_TEMP/key.pub")
+          ENV
+          docker run --rm --network host --env-file "$RUNNER_TEMP/smoke.env" \
+            ratatoskr-vault:ci check-config 2>/dev/null
+          docker run -d --name smoke --network host --tmpfs /data:mode=1777 \
+            --env-file "$RUNNER_TEMP/smoke.env" ratatoskr-vault:ci
+          ready=no
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:9570/health/ready > "$RUNNER_TEMP/ready.json"; then ready=yes; break; fi
+            sleep 1
+          done
+          if [ "$ready" != yes ]; then
+            docker logs smoke >&2
+            echo "::error::Vault did not report ready within 60 s"
+            exit 1
+          fi
+          # Ready with the worker, not only without it, and built from this commit.
+          jq -e '.checks | any(.name == "worker" and .state == "pass")' "$RUNNER_TEMP/ready.json"
+          curl -sf http://127.0.0.1:9570/version | jq -e --arg sha "$GITHUB_SHA" '.git_sha == $sha'
+          docker stop -t 40 smoke
+          code=$(docker inspect -f '{{.State.ExitCode}}' smoke)
+          if [ "$code" != 0 ]; then
+            docker logs smoke >&2
+            echo "::error::Vault exited $code after SIGTERM"
+            exit 1
+          fi
+          docker rm -f smoke smoke-db
+
+  # The artifact of this commit, published only after the gate and the arm64 smoke test have passed
+  # on it: `ghcr.io/po4yka/ratatoskr-vault:sha-<commit>` with SHA256SUMS, an SPDX SBOM and a
+  # build-provenance attestation. The steps live once, in ratatoskr-workspace
+  # (`docs/specs/release-artifacts.md`). A tag that already exists is never moved.
+  release-artifact:
+    needs: [gate, artifact]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # the OIDC token the attestation is signed with
+      attestations: write  # record the attestation against this repository
+    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml@42353aa155bf415d51dce8a94a2b55ecb5d5a05c # zizmor: ignore[stale-action-refs,ref-version-mismatch]

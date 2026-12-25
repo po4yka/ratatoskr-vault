@@ -2,9 +2,10 @@
 //!
 //! Every Git process Vault ever starts goes through this crate. The design goals, in order:
 //!
-//! 1. **No shell anywhere.** Commands are typed argument vectors against a closed subcommand
+//! 1. **No shell.** Commands are typed argument vectors against a closed subcommand
 //!    allowlist; URLs and paths flow through validated wrappers or the request is refused before
-//!    any process exists.
+//!    any process exists. Git itself starts the credential helper through `/bin/sh`, so that line
+//!    holds plain words only.
 //! 2. **Confinement.** Filesystem destinations resolve, at use time, inside a Vault-owned root;
 //!    intermediate symlinks leaving the root are refused; mirror paths derive from internal
 //!    identifiers only.
@@ -24,6 +25,7 @@ pub mod confine;
 mod credentials;
 pub mod env;
 pub mod error;
+pub mod helper;
 pub mod lfs;
 pub mod outcome;
 mod spawn;
@@ -105,7 +107,8 @@ pub struct RunConfig {
     pub stdout_cap_bytes: usize,
     /// Retained stderr limit for every invocation.
     pub stderr_cap_bytes: usize,
-    /// Path to the shipped credential-helper binary (trusted configuration).
+    /// The absolute path of the service binary, which Git starts as `<path> git-credential <file>`
+    /// to ask for the credential ([`helper`]).
     pub credential_helper: PathBuf,
 }
 
@@ -146,11 +149,12 @@ impl GitRunner {
     /// Builds the full argument vector: safe config overrides, then optional credential-helper
     /// wiring, then the subcommand and its typed arguments.
     ///
-    /// The helper value is a single `-c credential.<origin>.helper=<helper> <secret-file>` pair; Git
-    /// word-splits it and execvp's it directly without a shell. `staged_secret` is `None` for
-    /// previews (placeholder substituted) and the real owner-only file at run time.
+    /// The helper value is a single `-c credential.<origin>.helper=<helper> git-credential
+    /// <secret-file>` pair. Git gives that line to `/bin/sh`, so [`Self::run`] refuses a path that a
+    /// shell does not read as one plain word. `staged_secret` is `None` for previews (placeholder
+    /// substituted) and the real owner-only file at run time.
     fn command_words(
-        helper: &Path,
+        service: &Path,
         op: &GitOperation,
         staged_secret: Option<&Path>,
     ) -> Vec<std::ffi::OsString> {
@@ -171,8 +175,8 @@ impl GitRunner {
                 |source| format!("credential.{}.helper=", source.origin()),
             );
             let mut helper_value = std::ffi::OsString::from(scope);
-            helper_value.push(helper);
-            helper_value.push(std::ffi::OsString::from(" "));
+            helper_value.push(service);
+            helper_value.push(format!(" {} ", helper::HELPER_COMMAND));
             helper_value.push(secret);
             words.push(std::ffi::OsString::from("-c"));
             words.push(helper_value);
@@ -218,6 +222,17 @@ impl GitRunner {
             None => None,
         };
         let _cleanup = credentials::SecretCleanup(staged.clone());
+        if let Some(secret) = &staged
+            && ![secret, &self.config.credential_helper]
+                .into_iter()
+                .all(|path| helper::is_plain_path(path))
+        {
+            return Err(GitRunnerError::CredentialWriteFailed {
+                reason: "the path of the service or of the secret file is not a plain word for a \
+                         shell"
+                    .to_owned(),
+            });
+        }
 
         let words = Self::command_words(
             self.config.credential_helper.as_path(),

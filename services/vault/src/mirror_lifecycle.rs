@@ -57,7 +57,7 @@ impl MirrorLifecycleSettings {
         Self::new(root, work_root, git_binary).with_budgets(1_000_000, 4_000_000)
     }
 
-    /// Names the shipped helper that hands a credential to Git.
+    /// Names the service binary, which hands a credential to Git.
     #[must_use]
     pub fn with_credential_helper(mut self, helper: PathBuf) -> Self {
         self.credential_helper = helper;

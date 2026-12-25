@@ -131,13 +131,16 @@ impl Bench {
     }
 
     pub(crate) fn start(&self) -> Running {
-        let settings = WorkerSettings::from_config(&self.config)
-            .expect("a complete configuration")
-            .for_test(
-                format!("file://{}/provider", self.root.display()),
-                Duration::from_millis(50),
-                Duration::from_secs(10),
-            );
+        let settings = WorkerSettings::from_config(
+            &self.config,
+            PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr-vault")),
+        )
+        .expect("a complete configuration")
+        .for_test(
+            format!("file://{}/provider", self.root.display()),
+            Duration::from_millis(50),
+            Duration::from_secs(10),
+        );
         let state = RuntimeState::new();
         let task = worker::start(
             self.fixture.database.clone(),

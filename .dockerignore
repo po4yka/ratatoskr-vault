@@ -1,0 +1,15 @@
+# The build context is the source tree and nothing else: a local `target/` is gigabytes, and the
+# rest is history, CI, agent configuration and local data that no build step reads.
+target/
+.git/
+.github/
+.agents/
+.claude/
+.codex/
+.omc/
+.omo/
+mirrors/
+secrets/
+.env
+.env.*
+!.env.example
