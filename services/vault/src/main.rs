@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use ratatoskr_vault::operator;
 use ratatoskr_vault::policy_bus;
+use ratatoskr_vault::read_api;
 use ratatoskr_vault::worker::{self, WorkerSettings};
 use ratatoskr_vault_core::config::VaultConfig;
 use ratatoskr_vault_http::{RuntimeState, Serving};
@@ -90,9 +91,7 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
         });
 
         Ok(Serving {
-            // No routes beyond the admin plane yet: the first public or worker routes arrive with
-            // their plan items.
-            routes: None,
+            routes: database.clone().map(read_api::router),
             database,
             background: Some(background),
         })

@@ -34,6 +34,7 @@ ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contra
 ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 ratatoskr-service-runtime  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
+ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 
 # ---- process confinement ----
@@ -53,10 +54,12 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 
 # ---- async runtime and HTTP ----
 tokio      = { version = "1.55", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util"] }
-axum       = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "tracing"] }
+axum       = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tracing"] }
 # `CancellationToken` only: the stop signal that the supervised tasks of the runtime crate take.
 tokio-util = "0.7.20"
 http       = "1.6"
+# The timestamp type inside `WireTimestamp`.
+jiff       = { version = "1.1", default-features = false }
 
 # ---- message bus ----
 # The policy lane's NATS client. Only the pieces it uses: the aws-lc-rs TLS provider (the same

@@ -11,10 +11,11 @@ The order is fixed:
 2. Install telemetry.
 3. Build the routes. With a database, connect to it and apply the schema. With a bus, start the
    [backup policy lane](backup-policy-lane.md) in the background, and with the storage settings the [worker](worker.md).
-4. Probe the database once and bind the admin listener.
+4. Probe the database once and bind the admin listener, and with a database the listener of the
+   [read routes](read-routes.md).
 5. Mark the startup as complete.
 
-- The process binds no public listener. The admin listener is the only one.
+- The process binds no public listener. The read routes listen on loopback only, and never with the admin endpoints.
 - It warns at startup when `RATATOSKR__ADMIN__BIND` is not loopback, and when no OTLP endpoint is set.
 - An unreachable database stops the start, and the process never reports readiness.
 - A bus that is down does not stop the start. The process serves its endpoints, is not ready, and tries the

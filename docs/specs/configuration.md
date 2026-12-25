@@ -20,6 +20,7 @@ Every name in the tables starts with `RATATOSKR__`.
 | Setting | Default | Rule |
 | --- | --- | --- |
 | `ADMIN__BIND` | `127.0.0.1:9570` | A socket address |
+| `API__BIND` | `127.0.0.1:8093` | A loopback address other than `ADMIN__BIND`. Used only with a database |
 | `DATABASE__URL` | none | Secret, `postgres://` or `postgresql://`. Optional |
 | `DATABASE__MAX_CONNECTIONS` | 10 | 1 to 100 |
 | `DATABASE__ACQUIRE_TIMEOUT_SECONDS` | 5 | 1 to 30 |
@@ -31,7 +32,8 @@ Every name in the tables starts with `RATATOSKR__`.
 | `TELEMETRY__OTLP__TIMEOUT_SECONDS` | 5 | 1 to 60 |
 | `TELEMETRY__OTLP__HEADERS__<NAME>` | none | Secret. The name matches `^[a-z0-9-]{1,64}$` |
 
-- Without a database the process still serves the admin endpoints, and readiness has no `database` check.
+- Without a database the process still serves the admin endpoints, without the [read routes](read-routes.md), and
+  readiness has no `database` check.
 - Without an OTLP endpoint the process warns at startup and still creates real trace ids.
 
 ## Policy bus
