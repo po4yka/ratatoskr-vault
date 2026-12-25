@@ -49,7 +49,8 @@ pub use crate::mirror_lifecycle::QuotaReservationOutcome;
 pub use crate::pins::{ListedPin, ListedSnapshot};
 pub use crate::policy_lane::{PolicyCommandOutcome, PolicyDecisionRecord, RecordedDecision};
 pub use crate::reads::{
-    DesiredPolicy, Drill, LastDrill, Mirror, OffHostCopy, Page, PageKey, VerifiedSnapshot,
+    DesiredPolicy, Drill, LastCheck, LastDrill, LastSnapshot, Mirror, OffHostCopy, Page, PageKey,
+    Pin, Snapshot, VerifiedSnapshot,
 };
 pub use crate::replication::{
     DueReplicationUnit, ReplicaTargetObservation, StoredReplicaPlacement,

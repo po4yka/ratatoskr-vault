@@ -3,12 +3,16 @@
 //! Every query starts from `target_users`, so a target of nobody or of another user is not there.
 //! A wiki belongs to the users of its repository.
 
+use std::collections::BTreeMap;
+
 use ratatoskr_identifiers::WireTimestamp;
 use ratatoskr_vault_core::error::VaultError;
+use ratatoskr_vault_core::target_state::TargetStatus;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use crate::snapshot_work::LIVE;
 use crate::{Database, classify_status_update_failure};
 
 /// The place of a row in its list. Neither part ever changes.
@@ -51,9 +55,15 @@ pub struct Mirror {
     /// When Vault first heard of the repository.
     #[serde(deserialize_with = "instant")]
     pub added_at: WireTimestamp,
+    /// The space of the mirror on the host, without its snapshots.
+    pub size_bytes: Option<u64>,
     /// The last successful fetch.
     #[serde(deserialize_with = "optional_instant")]
     pub last_fetch_at: Option<WireTimestamp>,
+    /// The newest kept snapshot, checked or not.
+    pub last_snapshot: Option<LastSnapshot>,
+    /// The newest check of a snapshot, passed or failed.
+    pub last_check: Option<LastCheck>,
     /// The newest kept snapshot whose last check passed.
     pub last_verified_snapshot: Option<VerifiedSnapshot>,
     /// The newest kept snapshot that is complete in the S3 storage.
@@ -81,6 +91,34 @@ pub struct DesiredPolicy {
     pub include_releases: bool,
     /// Whether the issues are wanted.
     pub include_issues: bool,
+}
+
+/// The newest snapshot of a mirror.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LastSnapshot {
+    /// The snapshot.
+    pub snapshot_id: Uuid,
+    /// When it was built.
+    #[serde(deserialize_with = "instant")]
+    pub created_at: WireTimestamp,
+    /// All its bytes, with the LFS objects and without the manifest.
+    pub size_bytes: u64,
+    /// Whether it has LFS objects.
+    pub includes_lfs: bool,
+}
+
+/// The newest check of the stored bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LastCheck {
+    /// The snapshot that was checked.
+    pub snapshot_id: Uuid,
+    /// `passed` or `failed`.
+    pub outcome: String,
+    /// Why it failed.
+    pub failure_code: Option<String>,
+    /// When it ended.
+    #[serde(deserialize_with = "instant")]
+    pub finished_at: WireTimestamp,
 }
 
 /// A snapshot that passed its last check.
@@ -113,7 +151,7 @@ pub struct OffHostCopy {
     pub verified_at: WireTimestamp,
 }
 
-/// The newest restore drill of a mirror.
+/// The newest restore drill.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LastDrill {
     /// The drill.
@@ -122,9 +160,47 @@ pub struct LastDrill {
     pub snapshot_id: Uuid,
     /// `passed` or `failed`.
     pub outcome: String,
+    /// Why it failed.
+    pub failure_code: Option<String>,
     /// When it ended.
     #[serde(deserialize_with = "instant")]
     pub finished_at: WireTimestamp,
+}
+
+/// One kept snapshot of a mirror.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The snapshot.
+    pub snapshot_id: Uuid,
+    /// When it was built.
+    #[serde(deserialize_with = "instant")]
+    pub created_at: WireTimestamp,
+    /// The state of the snapshot.
+    pub state: String,
+    /// All its bytes, with the LFS objects and without the manifest.
+    pub size_bytes: u64,
+    /// Whether it has LFS objects.
+    pub includes_lfs: bool,
+    /// Its newest check, passed or failed.
+    pub last_check: Option<LastCheck>,
+    /// Its copy, when it is complete in an S3 storage.
+    pub last_copy: Option<OffHostCopy>,
+    /// Its newest restore drill, passed or failed.
+    pub last_drill: Option<LastDrill>,
+    /// What protects it from deletion now, the oldest first.
+    pub pins: Vec<Pin>,
+}
+
+/// An active protection of a snapshot. The words that an operator gave are not for users.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pin {
+    /// The pin, which the command of the operator releases.
+    pub pin_id: Uuid,
+    /// `operator`, `user` or `replaced_history`.
+    pub source: String,
+    /// Since when it protects the snapshot.
+    #[serde(deserialize_with = "instant")]
+    pub pinned_at: WireTimestamp,
 }
 
 /// One restore drill with its result.
@@ -234,22 +310,29 @@ impl Database {
                      'include_releases', policy.include_releases,
                      'include_issues', policy.include_issues),
                  'added_at', {at},
+                 'size_bytes', mirrors.bytes_on_disk,
                  'last_fetch_at', {fetched},
+                 'last_snapshot', latest.item,
+                 'last_check', checked.item,
                  'last_verified_snapshot', verified.item,
                  'last_copy', copied.item,
                  'last_drill', drilled.item)
              from page own
              left join git_vault.mirrors on mirrors.target_id = own.target_id
              cross join lateral ({POLICY}) policy
+             left join lateral ({LATEST}) latest on true
+             left join lateral ({CHECKED}) checked on true
              left join lateral ({VERIFIED}) verified on true
              left join lateral ({COPIED}) copied on true
              left join lateral ({DRILLED}) drilled on true
              order by own.created_at desc, own.target_id desc",
             at = micros("own.created_at"),
             fetched = micros("mirrors.last_fetch_at"),
+            LATEST = last_snapshot(),
+            CHECKED = last_check(OF_MIRROR),
             VERIFIED = verified_snapshot(),
-            COPIED = last_copy(),
-            DRILLED = last_drill(),
+            COPIED = last_copy(OF_MIRROR),
+            DRILLED = last_drill(OF_MIRROR),
         );
         sqlx::query_as(sqlx::AssertSqlSafe(statement))
             .bind(user)
@@ -260,6 +343,99 @@ impl Database {
             .fetch_all(self.pool())
             .await
             .map_err(|error| classify_status_update_failure(&error))
+    }
+
+    /// The kept snapshots of one mirror of `user`, the newest first, or nothing when the mirror is
+    /// missing or belongs to somebody else.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::StorageFailed`] when the database cannot answer.
+    pub async fn snapshots_page(
+        &self,
+        user: Uuid,
+        mirror_id: Uuid,
+        after: Option<PageKey>,
+        limit: u8,
+    ) -> Result<Option<Page<Snapshot>>, VaultError> {
+        let exists = format!("with {OWN} select exists (select 1 from own where target_id = $2)");
+        let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(exists))
+            .bind(user)
+            .bind(mirror_id)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|error| classify_status_update_failure(&error))?;
+        if !exists {
+            return Ok(None);
+        }
+        let statement = format!(
+            "select {at}, own.snapshot_id, jsonb_build_object(
+                 'snapshot_id', own.snapshot_id,
+                 'created_at', {at},
+                 'state', own.status,
+                 'size_bytes', (select {SIZE} from git_vault.snapshots where {OF_SNAPSHOT}),
+                 'includes_lfs', own.includes_lfs,
+                 'last_check', checked.item,
+                 'last_copy', copied.item,
+                 'last_drill', drilled.item,
+                 'pins', (select coalesce(jsonb_agg(jsonb_build_object(
+                                  'pin_id', pin_id, 'source', source, 'pinned_at', {pinned})
+                                  order by pinned_at, pin_id), '[]')
+                          from git_vault.snapshot_pins
+                          where snapshot_pins.snapshot_id = own.snapshot_id
+                            and revoked_at is null))
+             from (select * from git_vault.snapshots
+                   where target_id = $1 and {LIVE}
+                     and ($2::bigint is null or (created_at, snapshot_id)
+                          < (timestamptz 'epoch' + $2 * interval '1 microsecond', $3::uuid))
+                   order by created_at desc, snapshot_id desc
+                   limit $4) own
+             left join lateral ({CHECKED}) checked on true
+             left join lateral ({COPIED}) copied on true
+             left join lateral ({DRILLED}) drilled on true
+             order by own.created_at desc, own.snapshot_id desc",
+            at = micros("own.created_at"),
+            pinned = micros("pinned_at"),
+            CHECKED = last_check(OF_SNAPSHOT),
+            COPIED = last_copy(OF_SNAPSHOT),
+            DRILLED = last_drill(OF_SNAPSHOT),
+        );
+        let rows = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+            .bind(mirror_id)
+            .bind(after.map(|key| key.at_micros))
+            .bind(after.map(|key| key.id))
+            .bind(i64::from(limit) + 1)
+            .fetch_all(self.pool())
+            .await
+            .map_err(|error| classify_status_update_failure(&error))?;
+        Ok(Some(page(rows, limit)))
+    }
+
+    /// How many mirrors of `user` are in each state. A state without one is there with 0.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::StorageFailed`] when the database cannot answer.
+    pub async fn mirror_states(
+        &self,
+        user: Uuid,
+    ) -> Result<BTreeMap<&'static str, u64>, VaultError> {
+        let statement = format!("with {OWN} select status, count(*) from own group by status");
+        let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+            .bind(user)
+            .fetch_all(self.pool())
+            .await
+            .map_err(|error| classify_status_update_failure(&error))?;
+        let mut states: BTreeMap<_, _> = TargetStatus::ALL
+            .iter()
+            .map(|status| (status.as_str(), 0))
+            .collect();
+        for (status, count) in rows {
+            if let Some(entry) = states.get_mut(status.as_str()) {
+                *entry = u64::try_from(count).unwrap_or(0);
+            }
+        }
+        Ok(states)
     }
 
     /// The restore drills of the mirrors of `user`, the newest first.
@@ -337,9 +513,29 @@ fn micros(column: &str) -> String {
     format!("(extract(epoch from {column}) * 1000000)::bigint")
 }
 
-/// The states of a snapshot whose bytes are still kept.
-const KEPT: &str = "snapshots.target_id = own.target_id
-    and snapshots.status not in ('failed', 'quarantined', 'expired', 'deleted')";
+/// The conditions that choose the snapshots of one mirror, and one snapshot.
+const OF_MIRROR: &str = "snapshots.target_id = own.target_id";
+const OF_SNAPSHOT: &str = "snapshots.snapshot_id = own.snapshot_id";
+
+/// The bytes of a snapshot. The manifest is evidence about them and does not count.
+const SIZE: &str = "(select coalesce(sum(size_bytes), 0)::bigint
+    from git_vault.snapshot_artifacts artifact
+    where artifact.snapshot_id = snapshots.snapshot_id and artifact.kind <> 'manifest')";
+
+fn last_snapshot() -> String {
+    format!(
+        "select jsonb_build_object(
+             'snapshot_id', snapshots.snapshot_id,
+             'created_at', {created},
+             'size_bytes', {SIZE},
+             'includes_lfs', snapshots.includes_lfs) as item
+         from git_vault.snapshots
+         where {OF_MIRROR} and snapshots.{LIVE}
+         order by snapshots.created_at desc, snapshots.snapshot_id desc
+         limit 1",
+        created = micros("snapshots.created_at"),
+    )
+}
 
 fn verified_snapshot() -> String {
     format!(
@@ -347,17 +543,14 @@ fn verified_snapshot() -> String {
              'snapshot_id', snapshots.snapshot_id,
              'created_at', {created},
              'verified_at', {verified},
-             'size_bytes', (select coalesce(sum(size_bytes), 0)::bigint
-                            from git_vault.snapshot_artifacts artifact
-                            where artifact.snapshot_id = snapshots.snapshot_id
-                              and artifact.kind <> 'manifest'),
+             'size_bytes', {SIZE},
              'includes_lfs', snapshots.includes_lfs) as item
          from git_vault.snapshots
          cross join lateral (
              select outcome, finished_at from git_vault.integrity_checks
              where integrity_checks.snapshot_id = snapshots.snapshot_id
              order by finished_at desc, check_id desc limit 1) checked
-         where {KEPT} and checked.outcome = 'passed'
+         where {OF_MIRROR} and snapshots.{LIVE} and checked.outcome = 'passed'
          order by snapshots.created_at desc, snapshots.snapshot_id desc
          limit 1",
         created = micros("snapshots.created_at"),
@@ -365,8 +558,25 @@ fn verified_snapshot() -> String {
     )
 }
 
+/// The newest check, passed or failed.
+fn last_check(scope: &str) -> String {
+    format!(
+        "select jsonb_build_object(
+             'snapshot_id', checks.snapshot_id,
+             'outcome', checks.outcome,
+             'failure_code', checks.failure_class,
+             'finished_at', {finished}) as item
+         from git_vault.integrity_checks checks
+         join git_vault.snapshots using (snapshot_id)
+         where {scope}
+         order by checks.finished_at desc, checks.check_id desc
+         limit 1",
+        finished = micros("checks.finished_at"),
+    )
+}
+
 /// A copy counts only when every object of the snapshot is at the same S3 storage.
-fn last_copy() -> String {
+fn last_copy(scope: &str) -> String {
     format!(
         "select jsonb_build_object(
              'snapshot_id', snapshots.snapshot_id,
@@ -383,7 +593,8 @@ fn last_copy() -> String {
                on placement.artifact_id = artifact.artifact_id
               and placement.replica_target_id = replica.replica_target_id
              where artifact.snapshot_id = snapshots.snapshot_id) copy
-         where {KEPT} and replica.enabled and copy.objects > 0 and copy.placed = copy.objects
+         where {scope} and snapshots.{LIVE}
+           and replica.enabled and copy.objects > 0 and copy.placed = copy.objects
          order by snapshots.created_at desc, snapshots.snapshot_id desc, copy.copied_at desc
          limit 1",
         copied = micros("copy.copied_at"),
@@ -391,16 +602,18 @@ fn last_copy() -> String {
     )
 }
 
-fn last_drill() -> String {
+/// The newest drill, passed or failed.
+fn last_drill(scope: &str) -> String {
     format!(
         "select jsonb_build_object(
              'drill_id', drill.drill_id,
              'snapshot_id', drill.snapshot_id,
              'outcome', drill.outcome,
+             'failure_code', drill.failure_class,
              'finished_at', {finished}) as item
          from git_vault.restore_drills drill
          join git_vault.snapshots using (snapshot_id)
-         where snapshots.target_id = own.target_id
+         where {scope}
          order by drill.finished_at desc, drill.drill_id desc
          limit 1",
         finished = micros("drill.finished_at"),

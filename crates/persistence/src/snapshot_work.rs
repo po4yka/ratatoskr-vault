@@ -301,6 +301,21 @@ impl Database {
         }))
     }
 
+    /// The bytes that the mirrors of all targets take on this host.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::StorageFailed`] when the query fails.
+    pub async fn stored_mirror_bytes(&self) -> Result<u64, VaultError> {
+        let bytes: i64 = sqlx::query_scalar(
+            "select coalesce(sum(bytes_on_disk), 0)::bigint from git_vault.mirrors",
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(storage)?;
+        u64::try_from(bytes).map_err(|_| VaultError::StorageFailed)
+    }
+
     /// The bytes that the snapshots of all targets take on this host, each content once.
     ///
     /// # Errors

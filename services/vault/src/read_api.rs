@@ -4,6 +4,8 @@
 //! only, so the header is trusted. Every answer is `no-store`, and every refusal is a contract
 //! error envelope, because Edge replaces any other error with its own.
 
+use std::collections::BTreeMap;
+
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::header::CACHE_CONTROL;
@@ -14,8 +16,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use ratatoskr_error_contracts::{ErrorCode, ErrorEnvelope};
 use ratatoskr_identifiers::SafeMessage;
+use ratatoskr_vault_core::config::VaultConfig;
 use ratatoskr_vault_core::error::VaultError;
-use ratatoskr_vault_persistence::{Database, Drill, Mirror, Page, PageKey};
+use ratatoskr_vault_persistence::{Database, Drill, Mirror, Page, PageKey, Snapshot};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -24,22 +27,52 @@ const DEFAULT_LIMIT: u8 = 25;
 const MAX_LIMIT: u8 = 100;
 /// Which list a cursor belongs to, so that one list refuses the cursor of another.
 const MIRRORS_CURSOR: char = 'm';
+const SNAPSHOTS_CURSOR: char = 's';
 const DRILLS_CURSOR: char = 'd';
 /// The end of the year 9999. The database cannot represent every later time.
 const LAST_MICROS: i64 = 253_402_300_799_999_999;
 
 type Parameters = Result<Query<Vec<(String, String)>>, QueryRejection>;
+type Identifier = Result<Path<Uuid>, PathRejection>;
+
+/// The space that the configuration allows, or nothing for a part that is not configured.
+#[derive(Debug, Clone, Copy)]
+pub struct Budgets {
+    /// All mirrors together.
+    pub mirror_bytes: Option<u64>,
+    /// All snapshots together.
+    pub snapshot_bytes: Option<u64>,
+}
+
+impl Budgets {
+    /// The budgets that the worker obeys.
+    #[must_use]
+    pub fn from_config(config: &VaultConfig) -> Self {
+        Self {
+            mirror_bytes: config.mirror.as_ref().map(|part| part.global_max_bytes),
+            snapshot_bytes: config.snapshots.as_ref().map(|part| part.global_max_bytes),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Api {
+    database: Database,
+    budgets: Budgets,
+}
 
 /// The read routes and nothing else. There is no command, so Edge can reach none.
-pub fn router(database: Database) -> Router {
+pub fn router(database: Database, budgets: Budgets) -> Router {
     Router::new()
         .route("/v1/vault/mirrors", get(mirrors))
         .route("/v1/vault/mirrors/{mirror_id}", get(mirror))
+        .route("/v1/vault/mirrors/{mirror_id}/snapshots", get(snapshots))
         .route("/v1/vault/drills", get(drills))
+        .route("/v1/vault/overview", get(overview))
         .fallback(async || Refusal::NoRoute)
         .method_not_allowed_fallback(async || Refusal::MethodNotAllowed)
         .layer(middleware::map_response(no_store))
-        .with_state(database)
+        .with_state(Api { database, budgets })
 }
 
 async fn no_store(mut response: Response) -> Response {
@@ -65,41 +98,106 @@ impl<T> List<T> {
 }
 
 async fn mirrors(
-    State(database): State<Database>,
+    State(api): State<Api>,
     headers: HeaderMap,
     parameters: Parameters,
 ) -> Result<Json<List<Mirror>>, Refusal> {
     let user = caller(&headers)?;
     let (after, limit) = page_request(parameters, MIRRORS_CURSOR)?;
-    let page = database.mirrors_page(user, after, limit).await?;
+    let page = api.database.mirrors_page(user, after, limit).await?;
     Ok(List::new(page, MIRRORS_CURSOR))
 }
 
 async fn mirror(
-    State(database): State<Database>,
+    State(api): State<Api>,
     headers: HeaderMap,
-    mirror_id: Result<Path<Uuid>, PathRejection>,
+    mirror_id: Identifier,
     parameters: Parameters,
 ) -> Result<Json<Mirror>, Refusal> {
     let user = caller(&headers)?;
-    let Query(parameters) = parameters.map_err(|_| Refusal::Invalid)?;
     let Path(mirror_id) = mirror_id.map_err(|_| Refusal::Invalid)?;
-    if !parameters.is_empty() {
-        return Err(Refusal::Invalid);
-    }
-    let mirror = database.mirror(user, mirror_id).await?;
+    no_parameters(parameters)?;
+    let mirror = api.database.mirror(user, mirror_id).await?;
     mirror.map(Json).ok_or(Refusal::NoMirror)
 }
 
 async fn drills(
-    State(database): State<Database>,
+    State(api): State<Api>,
     headers: HeaderMap,
     parameters: Parameters,
 ) -> Result<Json<List<Drill>>, Refusal> {
     let user = caller(&headers)?;
     let (after, limit) = page_request(parameters, DRILLS_CURSOR)?;
-    let page = database.drills_page(user, after, limit).await?;
+    let page = api.database.drills_page(user, after, limit).await?;
     Ok(List::new(page, DRILLS_CURSOR))
+}
+
+async fn snapshots(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    mirror_id: Identifier,
+    parameters: Parameters,
+) -> Result<Json<List<Snapshot>>, Refusal> {
+    let user = caller(&headers)?;
+    let Path(mirror_id) = mirror_id.map_err(|_| Refusal::Invalid)?;
+    let (after, limit) = page_request(parameters, SNAPSHOTS_CURSOR)?;
+    let page = api
+        .database
+        .snapshots_page(user, mirror_id, after, limit)
+        .await?
+        .ok_or(Refusal::NoMirror)?;
+    Ok(List::new(page, SNAPSHOTS_CURSOR))
+}
+
+/// The mirrors of the user by state, and the space of this Vault for all users together.
+#[derive(Serialize)]
+struct Overview {
+    mirrors: u64,
+    states: BTreeMap<&'static str, u64>,
+    space: Space,
+}
+
+#[derive(Serialize)]
+struct Space {
+    mirrors: Usage,
+    snapshots: Usage,
+}
+
+#[derive(Serialize)]
+struct Usage {
+    used_bytes: u64,
+    budget_bytes: Option<u64>,
+}
+
+async fn overview(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    parameters: Parameters,
+) -> Result<Json<Overview>, Refusal> {
+    let user = caller(&headers)?;
+    no_parameters(parameters)?;
+    let states = api.database.mirror_states(user).await?;
+    Ok(Json(Overview {
+        mirrors: states.values().sum(),
+        states,
+        space: Space {
+            mirrors: Usage {
+                used_bytes: api.database.stored_mirror_bytes().await?,
+                budget_bytes: api.budgets.mirror_bytes,
+            },
+            snapshots: Usage {
+                used_bytes: api.database.stored_snapshot_bytes().await?,
+                budget_bytes: api.budgets.snapshot_bytes,
+            },
+        },
+    }))
+}
+
+fn no_parameters(parameters: Parameters) -> Result<(), Refusal> {
+    match parameters {
+        Ok(Query(parameters)) if parameters.is_empty() => Ok(()),
+        _ => Err(Refusal::Invalid),
+    }
 }
 
 /// The user that Edge names, exactly once.

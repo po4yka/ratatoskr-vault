@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use ratatoskr_vault::operator;
 use ratatoskr_vault::policy_bus;
-use ratatoskr_vault::read_api;
+use ratatoskr_vault::read_api::{self, Budgets};
 use ratatoskr_vault::worker::{self, WorkerSettings};
 use ratatoskr_vault_core::config::VaultConfig;
 use ratatoskr_vault_http::{RuntimeState, Serving};
@@ -90,8 +90,11 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
             while parts.join_next().await.is_some() {}
         });
 
+        let budgets = Budgets::from_config(config);
         Ok(Serving {
-            routes: database.clone().map(read_api::router),
+            routes: database
+                .clone()
+                .map(|database| read_api::router(database, budgets)),
             database,
             background: Some(background),
         })

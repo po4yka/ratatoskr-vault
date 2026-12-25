@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use ratatoskr_error_contracts::ErrorEnvelope;
-use ratatoskr_vault::read_api::router;
+use ratatoskr_vault::read_api::{Budgets, router};
 use ratatoskr_vault_core::delivery::{
     Cadence, RepositoryFacts, RepositorySource, ValidatedDelivery,
 };
@@ -27,6 +27,12 @@ use uuid::Uuid;
 
 const OWNER: Uuid = Uuid::from_u128(0x018f_0000_0000_7000_8000_0000_0000_00d1);
 const OTHER: Uuid = Uuid::from_u128(0x018f_0000_0000_7000_8000_0000_0000_00d2);
+
+/// Only the space of the mirrors is configured.
+const BUDGETS: Budgets = Budgets {
+    mirror_bytes: Some(1_000_000),
+    snapshot_bytes: None,
+};
 
 /// An id that is the same in every run, so that an example is too.
 fn id(number: u128) -> Uuid {
@@ -129,9 +135,9 @@ impl Vault {
         self.sql(
             "with mirror as (
                  insert into git_vault.mirrors
-                     (mirror_id, target_id, status, storage_path, last_fetch_at, created_at,
-                      updated_at)
-                 values ($1, $1, 'ready', 'mirrors/aa/' || $1 || '.git',
+                     (mirror_id, target_id, status, storage_path, bytes_on_disk, last_fetch_at,
+                      created_at, updated_at)
+                 values ($1, $1, 'ready', 'mirrors/aa/' || $1 || '.git', 5000,
                          '2026-06-03T08:00:00.5Z', '2026-06-01T12:05:00Z', '2026-06-03T08:00:00Z')
              ), run as (
                  insert into git_vault.mirror_lifecycle_runs
@@ -246,11 +252,24 @@ impl Vault {
         vault.copy(&[id(0x301), id(0x302)]).await;
         vault.drill(1, id(0x201), Some("ref_mismatch")).await;
         vault.drill(2, id(0x201), None).await;
+        // An operator released the first pin.
+        vault
+            .sql(
+                "insert into git_vault.snapshot_pins
+                     (pin_id, snapshot_id, source, source_reference, correlation_id, pinned_at,
+                      revoked_at, revocation_correlation_id)
+                 values ($1, $3, 'operator', 'case 7', $1, '2026-06-02T09:00:00Z',
+                         '2026-06-02T10:00:00Z', $1),
+                        ($2, $3, 'replaced_history', 'case 7', $1, '2026-06-02T11:00:00Z',
+                         null, null)",
+                &[id(0x701), id(0x702), id(0x201)],
+            )
+            .await;
         vault
     }
 
     async fn request(&self, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let answer = router(self.0.database.clone())
+        let answer = router(self.0.database.clone(), BUDGETS)
             .oneshot(request)
             .await
             .expect("the router answers");
@@ -315,6 +334,11 @@ async fn each_route_answers_like_its_example() {
     for (path, example) in [
         ("/mirrors".to_owned(), "mirrors.json"),
         (format!("/mirrors/{}", id(0x101)), "mirror.json"),
+        (
+            format!("/mirrors/{}/snapshots", id(0x101)),
+            "snapshots.json",
+        ),
+        ("/overview".to_owned(), "overview.json"),
         ("/drills".to_owned(), "drills.json"),
     ] {
         let (status, answer) = vault.get(OWNER, &path).await;
@@ -328,6 +352,7 @@ async fn each_route_answers_like_its_example() {
             "sha256",
             "5555",
             "00d1",
+            "case 7",
         ] {
             assert!(!text.contains(secret), "{example} names {secret}");
         }
@@ -342,7 +367,10 @@ async fn a_mirror_names_only_evidence_that_exists() {
     let path = format!("/mirrors/{target}");
     let (_status, mirror) = vault.get(OWNER, &path).await;
     for member in [
+        "size_bytes",
         "last_fetch_at",
+        "last_snapshot",
+        "last_check",
         "last_verified_snapshot",
         "last_copy",
         "last_drill",
@@ -375,8 +403,15 @@ async fn a_mirror_names_only_evidence_that_exists() {
         )
         .await;
     let (_status, mirror) = vault.get(OWNER, &path).await;
-    assert_eq!(mirror["last_copy"], Value::Null);
-    assert_eq!(mirror["last_verified_snapshot"], Value::Null);
+    for member in ["last_snapshot", "last_verified_snapshot", "last_copy"] {
+        assert_eq!(
+            mirror[member],
+            Value::Null,
+            "the bytes of {member} are gone"
+        );
+    }
+    let (_status, snapshots) = vault.get(OWNER, &format!("{path}/snapshots")).await;
+    assert_eq!(snapshots["items"], json!([]));
 }
 
 #[tokio::test]
@@ -390,16 +425,19 @@ async fn a_user_sees_nothing_of_another_user() {
     }
     // Another user's repository, its wiki, and one without a user give the answer of a missing one.
     for mirror in [id(0x101), id(0x102), hidden, Uuid::now_v7()] {
-        let path = format!("/mirrors/{mirror}");
-        vault
-            .refused(
-                OTHER,
-                &path,
-                StatusCode::NOT_FOUND,
-                "vault.mirror.not_found",
-            )
-            .await;
+        for path in [
+            format!("/mirrors/{mirror}"),
+            format!("/mirrors/{mirror}/snapshots"),
+        ] {
+            let missing = "vault.mirror.not_found";
+            vault
+                .refused(OTHER, &path, StatusCode::NOT_FOUND, missing)
+                .await;
+        }
     }
+    let (_status, overview) = vault.get(OTHER, "/overview").await;
+    assert_eq!(overview["states"]["healthy"], 0);
+    assert_eq!(overview["mirrors"], 0);
 
     // The next policy decides: OTHER joins, then OWNER leaves.
     let shared = vault.repository(10, 1, &[OWNER, OTHER]).await;
@@ -441,6 +479,12 @@ async fn a_walk_visits_every_row_once() {
         assert_eq!(mirrors.len(), 8, "limit {limit}");
         let distinct: BTreeSet<_> = mirrors.iter().filter_map(Value::as_str).collect();
         assert_eq!(distinct.len(), 8, "limit {limit}");
+        let snapshots = format!("mirrors/{target}/snapshots");
+        assert_eq!(
+            vault.walk(&snapshots, limit, "snapshot_id").await,
+            [json!(id(0x202)), json!(id(0x201))],
+            "limit {limit}"
+        );
         let drills = vault.walk("drills", limit, "drill_id").await;
         let newest_first: Vec<_> = (1..=5).rev().map(|n| json!(id(0x600 + n))).collect();
         assert_eq!(drills, newest_first, "limit {limit}");
@@ -488,6 +532,9 @@ async fn a_request_outside_the_rules_is_refused() {
         format!("/drills?cursor={mirrors}"),
         "/mirrors/not-an-id".to_owned(),
         format!("/mirrors/{}?limit=1", id(0x101)),
+        format!("/mirrors/{}/snapshots?cursor={mirrors}", id(0x101)),
+        "/mirrors/not-an-id/snapshots".to_owned(),
+        "/overview?limit=1".to_owned(),
     ] {
         vault
             .refused(OWNER, &path, StatusCode::BAD_REQUEST, bad)
