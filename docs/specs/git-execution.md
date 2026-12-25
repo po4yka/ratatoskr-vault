@@ -88,6 +88,14 @@ the limits that Vault sets. Every workflow that touches Git uses this runner.
   same environment, credential, deadline, output and process-group rules apply.
 - A cancelled operation returns a typed interruption with redacted output.
 
+## Words of Git
+
+- Git has no code for the reason of a failure, so Vault reads its English messages. The child has `LANG=C.UTF-8` and no
+  other locale variable, whatever the host has.
+- The words change between versions. The tests ran with Git 2.43.0 in the development container and with Git 2.56.1 in
+  CI. In 2.56.1 the messages about refs that block each other and about a rate limit are new, and Vault knows both forms.
+- A message that Vault does not know counts as `vault.remote.unavailable`. It is tried again and deletes nothing.
+
 ## Wiki probe
 
 - Vault finds a wiki with `ls-remote` on `<repository>.wiki.git`, next to a validated repository URL.

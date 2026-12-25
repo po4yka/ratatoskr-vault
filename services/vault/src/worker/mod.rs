@@ -6,7 +6,9 @@
 
 mod evidence;
 mod mirror;
+mod retention;
 mod settings;
+mod space;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -52,6 +54,7 @@ struct Worker {
     drills: Arc<Semaphore>,
     scratch: Budget,
     new_snapshots: Budget,
+    snapshot_disk: Budget,
     quiet_until: Mutex<Instant>,
 }
 
@@ -253,6 +256,7 @@ impl Worker {
             WorkTask::Verify => self.verify(work).await,
             WorkTask::Copy => self.copy(work).await,
             WorkTask::Drill => self.drill(work).await,
+            WorkTask::Retention => self.retention(work).await,
         };
         result.unwrap_or_else(|failure| match failure {
             JobFailure::Class(class) => WorkEnd::Failed(class),

@@ -361,7 +361,7 @@ create table git_vault.target_work (
 
     constraint target_work_key primary key (target_id, task),
     constraint target_work_task_is_known
-        check (task in ('mirror', 'verify', 'copy', 'drill')),
+        check (task in ('mirror', 'verify', 'copy', 'drill', 'retention')),
     constraint target_work_lease_is_complete
         check (num_nulls(lease_owner, lease_expires_at) in (0, 2)),
     constraint target_work_failure_is_complete
@@ -865,7 +865,8 @@ create table git_vault.retention_candidates (
     constraint retention_candidates_classification_is_known
         check (classification in (
             'eligible_ordinary', 'eligible_inactive_target', 'protected_pinned',
-            'protected_age_floor', 'protected_keep_last_restorable', 'grace_active'
+            'protected_age_floor', 'protected_keep_last_restorable', 'protected_unverified',
+            'protected_newest', 'protected_last_copy', 'grace_active'
         )),
     constraint retention_candidates_key primary key (evaluation_id, snapshot_id),
     constraint retention_candidates_ordinal_key unique (evaluation_id, ordinal)

@@ -15,15 +15,25 @@ pub struct RetentionPolicy {
     pub grace_seconds: u64,
 }
 
-/// Vault's local default until an explicit target policy is selected by configuration.
+/// The windows of a snapshot that the configuration does not change.
+///
+/// Every snapshot is a full bundle, so these windows decide how often the disk holds a repository
+/// that changes each day (docs/specs/retention-deletion.md has the numbers).
 pub const DEFAULT_RETENTION_POLICY: RetentionPolicy = RetentionPolicy {
-    keep_last_restorable: 3,
-    minimum_age_seconds: 2_592_000,
-    grace_seconds: 2_592_000,
+    keep_last_restorable: 2,
+    minimum_age_seconds: 86_400,
+    grace_seconds: 604_800,
 };
+
+/// The grace of a whole target that left the policy: 30 days, and no setting shortens it.
+pub const TARGET_GRACE_SECONDS: u64 = 2_592_000;
 
 /// One normalized snapshot considered by retention.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent piece of evidence that the rules read"
+)]
 pub struct RetentionSnapshot {
     /// Stable snapshot identity.
     pub snapshot_id: Uuid,
@@ -33,6 +43,10 @@ pub struct RetentionSnapshot {
     pub created_at_epoch_seconds: u64,
     /// Whether verification and restore evidence make this snapshot restorable.
     pub restorable: bool,
+    /// Whether the last check of its bytes passed.
+    pub verified: bool,
+    /// Whether an off-host copy target holds this snapshot completely and no newer one.
+    pub last_copy: bool,
     /// Active durable pin sources protecting this snapshot.
     pub active_pins: BTreeSet<PinSource>,
     /// Whether the owning target is inactive and grace-complete.
@@ -83,6 +97,12 @@ pub enum DecisionReason {
     ProtectedKeepLastRestorable,
     /// At least one durable pin remains active.
     ProtectedPinned,
+    /// The last check did not pass. Damaged bytes wait for a person.
+    ProtectedUnverified,
+    /// The newest snapshot of the mirror that passed its check.
+    ProtectedNewest,
+    /// The newest snapshot that an off-host copy target holds completely.
+    ProtectedLastCopy,
 }
 
 /// Escalation tier used by quota-pressure selection.
@@ -149,6 +169,15 @@ pub fn evaluate_retention(
         );
     }
 
+    let mut newest: BTreeMap<Uuid, (u64, Uuid)> = BTreeMap::new();
+    for snapshot in snapshots.iter().filter(|snapshot| snapshot.verified) {
+        let candidate = (snapshot.created_at_epoch_seconds, snapshot.snapshot_id);
+        newest
+            .entry(snapshot.mirror_id)
+            .and_modify(|known| *known = candidate.max(*known))
+            .or_insert(candidate);
+    }
+
     let mut ordered: Vec<_> = snapshots.iter().collect();
     ordered.sort_by_key(|snapshot| {
         (
@@ -169,6 +198,15 @@ pub fn evaluate_retention(
                 DecisionReason::ProtectedAgeFloor
             } else if keep_last.contains(&snapshot.snapshot_id) {
                 DecisionReason::ProtectedKeepLastRestorable
+            } else if !snapshot.verified {
+                DecisionReason::ProtectedUnverified
+            } else if newest
+                .get(&snapshot.mirror_id)
+                .is_some_and(|(_created, id)| *id == snapshot.snapshot_id)
+            {
+                DecisionReason::ProtectedNewest
+            } else if snapshot.last_copy {
+                DecisionReason::ProtectedLastCopy
             } else {
                 DecisionReason::EligibleOrdinary
             },

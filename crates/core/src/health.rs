@@ -17,6 +17,8 @@ pub struct Evidence {
     pub copy_failure: Option<FailureClass>,
     /// The restore drill.
     pub drill_failure: Option<FailureClass>,
+    /// The deletion of snapshots that the retention rules released.
+    pub retention_failure: Option<FailureClass>,
     /// The latest snapshot passed its last check.
     pub snapshot_verified: bool,
     /// The last drill of the target passed.
@@ -51,6 +53,7 @@ pub fn judge(evidence: &Evidence) -> Verdict {
         evidence.drill_failure,
         evidence.copy_failure,
         evidence.wiki_failure,
+        evidence.retention_failure,
     ];
     let mut present = failures.into_iter().flatten();
     let damaged = failures

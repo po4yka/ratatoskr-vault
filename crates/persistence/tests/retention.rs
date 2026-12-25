@@ -218,8 +218,6 @@ async fn active_pin_blocks_automatic_deletion_plan() {
             snapshot_id: seeded.snapshot,
             tombstone_id: None,
             automatic: true,
-            tombstoned_at_epoch_seconds: 1_700_000_000,
-            not_before_epoch_seconds: 1_700_086_400,
             estimated_bytes: 1024,
             correlation_id: Uuid::now_v7(),
         })
@@ -399,27 +397,83 @@ async fn seed_artifact(fixture: &TestDatabase, snapshot_id: Uuid) -> Uuid {
     artifact_id
 }
 
+/// A plan whose grace has ended. Only a fixture can write one: the library takes the grace from the
+/// policy.
 async fn create_past_plan(fixture: &TestDatabase, seeded: &SeededSnapshot) -> Uuid {
-    let outcome = fixture
-        .database
-        .create_deletion_plan(DeletionPlanRequest {
-            evaluation_id: seeded.evaluation,
-            target_id: seeded.target,
-            snapshot_id: seeded.snapshot,
-            tombstone_id: None,
-            automatic: true,
-            tombstoned_at_epoch_seconds: 1_700_000_000,
-            not_before_epoch_seconds: 1_700_086_400,
-            estimated_bytes: 1024,
-            correlation_id: Uuid::now_v7(),
-        })
+    let plan_id = Uuid::now_v7();
+    sqlx::query(
+        "insert into git_vault.deletion_plans
+             (plan_id, evaluation_id, target_id, snapshot_id, reason, automatic, tombstoned_at,
+              not_before, estimated_bytes, correlation_id)
+         values ($1, $2, $3, $4, 'ordinary_retention', true, now() - interval '2 days',
+                 now() - interval '1 day', 1024, $5)",
+    )
+    .bind(plan_id)
+    .bind(seeded.evaluation)
+    .bind(seeded.target)
+    .bind(seeded.snapshot)
+    .bind(Uuid::now_v7())
+    .execute(fixture.pool())
+    .await
+    .expect("past plan must persist");
+    plan_id
+}
+
+/// The caller names no time: the grace is that of the policy of the evaluation, and the later
+/// deadline of a tombstone wins.
+#[tokio::test]
+async fn a_plan_takes_its_grace_from_the_policy() {
+    let fixture = TestDatabase::create().await.expect("database");
+    for (suffix, tombstone_days, expected) in [
+        ("policy", None, 86_400_i64),
+        ("tombstone", Some(30), 2_592_000),
+    ] {
+        let seeded = seed_snapshot(&fixture, suffix).await;
+        let tombstone_id = Uuid::now_v7();
+        if let Some(days) = tombstone_days {
+            sqlx::query(
+                "insert into git_vault.tombstones
+                     (tombstone_id, target_id, governing_policy_revision, reason, was_pinned,
+                      correlation_id, recorded_at, not_before)
+                 values ($1, $2, 1, 'policy_inactive', false, $3, now(),
+                         now() + $4 * interval '1 day')",
+            )
+            .bind(tombstone_id)
+            .bind(seeded.target)
+            .bind(Uuid::now_v7())
+            .bind(days)
+            .execute(fixture.pool())
+            .await
+            .expect("tombstone fixture");
+        }
+        let outcome = fixture
+            .database
+            .create_deletion_plan(DeletionPlanRequest {
+                evaluation_id: seeded.evaluation,
+                target_id: seeded.target,
+                snapshot_id: seeded.snapshot,
+                tombstone_id: tombstone_days.map(|_| tombstone_id),
+                automatic: true,
+                estimated_bytes: 1024,
+                correlation_id: Uuid::now_v7(),
+            })
+            .await
+            .expect("the plan is stored");
+        assert!(matches!(outcome, DeletionPlanOutcome::Created(_)));
+        let grace: i64 = sqlx::query_scalar(
+            "select round(extract(epoch from not_before - now()))::bigint
+             from git_vault.deletion_plans where snapshot_id = $1",
+        )
+        .bind(seeded.snapshot)
+        .fetch_one(fixture.pool())
         .await
-        .expect("past plan must persist");
-    match outcome {
-        DeletionPlanOutcome::Created(plan_id) => Some(plan_id),
-        DeletionPlanOutcome::ProtectedPinned => None,
+        .expect("the plan row");
+        assert!(
+            (expected - 60..=expected).contains(&grace),
+            "{suffix}: {grace}"
+        );
     }
-    .expect("fixture creates its pin only after the plan")
+    fixture.cleanup().await.expect("cleanup");
 }
 
 #[tokio::test]
@@ -450,8 +504,6 @@ async fn deletion_claim_before_not_before_is_refused_and_journaled() {
             snapshot_id: seeded.snapshot,
             tombstone_id: None,
             automatic: true,
-            tombstoned_at_epoch_seconds: 3_999_900_000,
-            not_before_epoch_seconds: 4_000_000_000,
             estimated_bytes: 1024,
             correlation_id: Uuid::now_v7(),
         })

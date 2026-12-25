@@ -11,6 +11,7 @@ use ratatoskr_vault_core::config::{
     GitConfig, LfsConfig, MirrorLifecycleConfig, ReplicaTargetConfig, SnapshotsConfig, VaultConfig,
     VerificationConfig,
 };
+use ratatoskr_vault_core::retention::RetentionPolicy;
 use ratatoskr_vault_gitrunner::{
     GitRunner, LfsTransferMode, RunConfig, Subcommand, time_limit_for,
 };
@@ -36,6 +37,7 @@ pub struct WorkerSettings {
     pub(super) mirror: MirrorLifecycleConfig,
     pub(super) git: GitConfig,
     pub(super) snapshots: SnapshotsConfig,
+    pub(super) retention: RetentionPolicy,
     pub(super) lfs: Option<LfsConfig>,
     pub(super) verification: VerificationConfig,
     pub(super) replicas: Vec<(String, ReplicaTargetConfig)>,
@@ -64,6 +66,7 @@ impl WorkerSettings {
             mirror,
             git: config.git.clone(),
             snapshots: config.snapshots.clone()?,
+            retention: config.retention.policy(),
             lfs: config.lfs.clone(),
             verification: config.verification.clone()?,
             replicas: config
@@ -162,6 +165,7 @@ impl Worker {
             ))),
             scratch: Budget::default(),
             new_snapshots: Budget::default(),
+            snapshot_disk: Budget::default(),
             quiet_until: Mutex::new(Instant::now()),
             database,
             store,

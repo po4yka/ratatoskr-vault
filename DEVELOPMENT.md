@@ -25,9 +25,9 @@ nats-server -js -a 127.0.0.1 -p 4222 &
 
 Tests that spawn a private broker choose a free loopback port; `VAULT_TEST_NATS_PORTS=<start>-<end>` confines them to a range. A missing broker fails the suite, it never skips. Snapshot tests use a temporary local filesystem BlobStore. Replica and retention-deletion tests use an in-process Axum S3-compatible request-subset harness bound to `127.0.0.1:0`; they use no personal credentials or provider account. They prove exact-key DELETE/GET absence behavior against the adapter contract, not production TLS, IAM, versioning, Object Lock, provider consistency, or lifecycle compatibility. Run a separately authorized real-provider smoke test before enabling destructive production retention.
 
-The default retention policy is keep three restorable snapshots per mirror, a 30-day age floor,
-and a 30-day immutable deletion grace. Schema bounds are documented in `README.md`. To halt a
-worker, stop retention admission/process execution and allow finite leases to expire; never edit
+The default retention policy is keep two restorable snapshots per mirror, a one-day age floor,
+and a seven-day immutable deletion grace. Schema bounds are documented in `README.md`. To halt
+deletion, raise `RATATOSKR__RETENTION__MINIMUM_AGE_SECONDS` or stop the process; never edit
 deadlines or terminal evidence. Reactivation cancels only pre-effect plans. Bytes already verified
 absent require restore/republication from retained evidence; metadata rollback alone is forbidden.
 

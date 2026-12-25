@@ -10,6 +10,7 @@ fn proven() -> Evidence {
         verification_failure: None,
         copy_failure: None,
         drill_failure: None,
+        retention_failure: None,
         snapshot_verified: true,
         drill_passed: true,
         copy_missing: false,

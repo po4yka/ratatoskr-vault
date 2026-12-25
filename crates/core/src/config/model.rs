@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
+use crate::retention::{DEFAULT_RETENTION_POLICY, RetentionPolicy};
+
 /// Everything a Vault process must know before it can serve.
 ///
 /// `Serialize` exists for exactly one reason — it seeds the built-in defaults provider. The one
@@ -46,6 +48,9 @@ pub struct VaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<SnapshotsConfig>,
 
+    /// How long a snapshot stays.
+    pub retention: RetentionConfig,
+
     /// Explicit Git LFS executable and finite per-run collection limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lfs: Option<LfsConfig>,
@@ -80,6 +85,18 @@ pub struct BusConfig {
 }
 
 impl VaultConfig {
+    /// The bytes that the snapshots of all mirrors need when every repository changes from time to
+    /// time, and the configured budget, when the budget is the smaller one. Each repository then
+    /// holds the kept full bundles and the newest one.
+    #[must_use]
+    pub fn snapshot_budget_shortfall(&self) -> Option<(u64, u64)> {
+        let mirrors = self.mirror.as_ref()?.global_max_bytes;
+        let budget = self.snapshots.as_ref()?.global_max_bytes;
+        let bundles = u64::from(self.retention.keep_last_restorable).saturating_add(1);
+        let needed = bundles.saturating_mul(mirrors);
+        (needed > budget).then_some((needed, budget))
+    }
+
     /// The built-in defaults. The ONLY place a default value is written, and the source of the
     /// table in `.env.example`.
     #[must_use]
@@ -101,6 +118,11 @@ impl VaultConfig {
                 github_token: None,
             },
             snapshots: None,
+            retention: RetentionConfig {
+                keep_last_restorable: 2,
+                minimum_age_seconds: DEFAULT_RETENTION_POLICY.minimum_age_seconds,
+                grace_seconds: DEFAULT_RETENTION_POLICY.grace_seconds,
+            },
             lfs: None,
             verification: None,
             replicas: None,
@@ -258,6 +280,11 @@ pub struct MirrorLifecycleConfig {
     /// `RATATOSKR__MIRROR__GLOBAL_MAX_BYTES`: positive ceiling across all mirrors.
     pub global_max_bytes: u64,
 
+    /// `RATATOSKR__MIRROR__MIN_FREE_BYTES`: the space that a clone, a fetch and a new snapshot
+    /// leave free on their disk, whatever the budgets allow. Default 20 GiB.
+    #[serde(default = "default_min_free_bytes")]
+    pub min_free_bytes: u64,
+
     /// `RATATOSKR__MIRROR__MAX_CONCURRENT_OPERATIONS`: exactly four on the four-core host.
     #[serde(default = "default_max_concurrent_mirror_operations")]
     pub max_concurrent_operations: u8,
@@ -288,6 +315,33 @@ pub struct SnapshotsConfig {
     pub max_bundle_bytes: u64,
     /// `RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES`: the space of all snapshots together.
     pub global_max_bytes: u64,
+}
+
+/// The windows that decide when a snapshot goes. A pin wins over all of them.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// `RATATOSKR__RETENTION__KEEP_LAST_RESTORABLE`: the newest snapshots with a passed drill that
+    /// stay for each repository. 1..=1000000, default 3.
+    pub keep_last_restorable: u32,
+    /// `RATATOSKR__RETENTION__MINIMUM_AGE_SECONDS`: no younger snapshot is planned for deletion. At
+    /// most ten years, default one day.
+    pub minimum_age_seconds: u64,
+    /// `RATATOSKR__RETENTION__GRACE_SECONDS`: the time between the plan and the first deleted byte.
+    /// One second to ten years, default seven days.
+    pub grace_seconds: u64,
+}
+
+impl RetentionConfig {
+    /// The same windows as the rules read them.
+    #[must_use]
+    pub fn policy(&self) -> RetentionPolicy {
+        RetentionPolicy {
+            keep_last_restorable: usize::try_from(self.keep_last_restorable).unwrap_or(usize::MAX),
+            minimum_age_seconds: self.minimum_age_seconds,
+            grace_seconds: self.grace_seconds,
+        }
+    }
 }
 
 /// Git LFS process identity and finite staging limits.
@@ -387,6 +441,10 @@ const fn key_hex_value(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         _ => None,
     }
+}
+
+const fn default_min_free_bytes() -> u64 {
+    20 * 1024 * 1024 * 1024
 }
 
 const fn default_max_concurrent_mirror_operations() -> u8 {

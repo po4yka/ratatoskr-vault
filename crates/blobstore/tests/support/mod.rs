@@ -75,6 +75,12 @@ impl S3Fixture {
             .map_or_else(|_| Vec::new(), |requests| requests.clone())
     }
 
+    /// How many objects the bucket holds.
+    #[allow(dead_code, reason = "not every test binary counts the objects")]
+    pub(crate) fn object_count(&self) -> usize {
+        self.state.objects.lock().map_or(0, |objects| objects.len())
+    }
+
     /// Corrupts the next successful object GET without changing stored fixture bytes.
     pub(crate) fn corrupt_next_get(&self) {
         self.state.corrupt_gets.store(true, Ordering::Release);

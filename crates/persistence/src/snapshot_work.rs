@@ -301,7 +301,7 @@ impl Database {
         }))
     }
 
-    /// The bytes that the snapshots of all targets take, each content once.
+    /// The bytes that the snapshots of all targets take on this host, each content once.
     ///
     /// # Errors
     ///
@@ -311,7 +311,10 @@ impl Database {
             "select coalesce(sum(size_bytes), 0)::bigint from (
                  select distinct sha256_hash, size_bytes from git_vault.snapshot_artifacts
                  join git_vault.snapshots using (snapshot_id)
-                 where snapshots.status <> 'deleted'
+                 where snapshots.status <> 'deleted' and not exists (
+                     select 1 from git_vault.deletion_plans plan
+                     where plan.snapshot_id = snapshots.snapshot_id
+                       and plan.status = 'replica_deleting')
              ) as content",
         )
         .fetch_one(self.pool())

@@ -20,8 +20,9 @@ to it.
 | `verify` | Checks the snapshots whose last check failed, is missing or is older than the check interval, at most the sample size at once | When the next check becomes too old |
 | `copy` | Copies what a replica target misses, and reads back what was not read for one drill interval | After 24 hours, or at once after a new snapshot |
 | `drill` | Restores the newest checked snapshot into an empty directory | After the drill interval |
+| `retention` | Plans the deletion of old snapshots, and deletes those whose grace has ended, by the [retention rules](retention-deletion.md) | After 24 hours, or when the next snapshot is old enough or the next grace ends |
 
-- `verify`, `copy` and `drill` wait for the first snapshot.
+- Every task but `mirror` waits for the first snapshot.
 - A fetch that changed no ref builds no snapshot, when the latest snapshot passed its check.
 - Every configured and enabled S3 target gets every snapshot. The configuration asks for the copies, not the policy:
   without a target nothing is copied, and nothing fails for that reason.
@@ -41,7 +42,8 @@ to it.
 - A source that is gone keeps its mirror and its snapshots, and its checks, copies and drills go on.
 - A repository that the policy no longer names is `excluded`: no task runs for it, and nothing is deleted.
 - Known limit: when every commit of a repository was replaced, Vault cannot tell a forced push from another repository
-  that took the name. It takes the new refs and builds a new snapshot. The earlier snapshots stay.
+  that took the name. It takes the new refs and builds a new snapshot. The earlier snapshots go by the
+  [retention rules](retention-deletion.md) then, like all others.
 
 ## Health
 
@@ -61,9 +63,16 @@ transaction that ends a task.
   `degraded` with `vault.storage.quota_exceeded`, and the other targets go on.
 - A snapshot counts as large as its mirror against `RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES`, and a drill as large as the
   snapshot against the scratch budget, twice that from a replica.
+- A clone, a fetch and a new snapshot also look at the free space of the disk, before they start. Less
+  `RATATOSKR__MIRROR__MIN_FREE_BYTES` it must hold the reservation of the run, which becomes smaller down to 256 MiB
+  first, or twice the size of the mirror for a snapshot, because a new bundle is on the disk twice until it is published.
+  Otherwise the target is `degraded` with `vault.storage.disk_full`. When only running jobs are in the way, the job
+  waits 5 minutes.
 
 ## Failures
 
+- A deletion that fails on this host has the class `vault.dependency.unavailable`, and one that fails at a replica
+  target `vault.remote.unavailable`. The next run goes on where it stopped.
 - A failure is stored with its class, the number of failures in a row and the time of the first one. It delays only its
   own target and task.
 - A transient class retries after 1 minute, then twice as long each time, up to 6 hours. Every other class needs a
@@ -81,4 +90,4 @@ transaction that ends a task.
 - Before the first job, and after every lease of another process has ended, the worker removes the directories and
   temporary files that a dead process left.
 
-Tests: `services/vault/tests/worker.rs`, `crates/persistence/tests/work.rs`, `crates/core/tests/health.rs`.
+Tests: `services/vault/tests/worker.rs`, `services/vault/tests/worker_retention.rs`, `crates/persistence/tests/work.rs`, `crates/core/tests/health.rs`.

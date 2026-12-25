@@ -6,8 +6,8 @@
 > mirror produces an all-ref bundle and signed content-addressed manifest; LFS-enabled targets add
 > verified objects, and restore drills reconstruct them without source or live-mirror access.
 > The process consumes the backup policy and works through its targets: clone, fetch, snapshot,
-> check, S3 copy and restore drill ([docs/specs/worker.md](docs/specs/worker.md)). Retention is a
-> library component with tests, and nothing schedules it yet.
+> check, S3 copy and restore drill ([docs/specs/worker.md](docs/specs/worker.md)). The worker
+> also deletes old snapshots ([docs/specs/retention-deletion.md](docs/specs/retention-deletion.md)), and never a mirror.
 > Provider-API auxiliary collectors remain approval-gated and absent.
 
 > [!IMPORTANT]
@@ -256,8 +256,9 @@ Target `pinned=true` blocks automatic withdrawal. Snapshot pins are durable, sou
 `operator` or `user` records; either source exempts the snapshot from scheduled retention, quota
 pressure, tombstoned deletion, and stage claims until that exact pin is revoked.
 
-The default local policy keeps the newest three restorable snapshots per mirror, applies a 30-day
-minimum-age floor, and gives every deletion intent a fixed 30-day grace window. Persisted policy
+The default policy keeps the newest two restorable snapshots per mirror, applies a one-day
+minimum-age floor, and gives every deletion intent a fixed seven-day grace window. A target that left
+the policy has a fixed 30-day grace, and nothing runs its deletion yet. Persisted policy
 bounds are keep-N `1..=1,000,000`, age `0..=315,360,000` seconds, and grace
 `1..=315,360,000` seconds. UUID tie-breakers make equal-timestamp selection deterministic, and the
 last restorable snapshot is never routine cleanup. Quota pressure consumes only already

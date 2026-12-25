@@ -15,6 +15,8 @@ fn snapshot(mirror: u128, snapshot: u128, created_at: u64) -> RetentionSnapshot 
         mirror_id: Uuid::from_u128(mirror),
         created_at_epoch_seconds: created_at,
         restorable: true,
+        verified: true,
+        last_copy: false,
         active_pins: BTreeSet::new(),
         target_inactive: false,
         deletion_not_before_epoch_seconds: None,
@@ -160,5 +162,42 @@ fn quota_pressure_uses_fixed_tiers_then_refuses() {
             required_bytes: 10,
             allocation_refused: true,
         }
+    );
+}
+
+/// Without a passed drill nothing is restorable, and the last good snapshot must stay anyway. A
+/// snapshot that failed its check waits for a person.
+#[test]
+fn the_newest_checked_snapshot_a_damaged_one_and_the_last_copy_stay() {
+    let policy = RetentionPolicy {
+        keep_last_restorable: 1,
+        minimum_age_seconds: 0,
+        grace_seconds: 100,
+    };
+    let undrilled = |id, created_at| RetentionSnapshot {
+        restorable: false,
+        ..snapshot(1, id, created_at)
+    };
+    let snapshots = vec![
+        undrilled(11, 100),
+        RetentionSnapshot {
+            last_copy: true,
+            ..undrilled(12, 200)
+        },
+        undrilled(13, 300),
+        RetentionSnapshot {
+            verified: false,
+            ..undrilled(14, 400)
+        },
+    ];
+
+    assert_eq!(
+        evaluate_retention(&snapshots, policy, 1_000),
+        vec![
+            decision(11, DecisionReason::EligibleOrdinary),
+            decision(12, DecisionReason::ProtectedLastCopy),
+            decision(13, DecisionReason::ProtectedNewest),
+            decision(14, DecisionReason::ProtectedUnverified),
+        ]
     );
 }

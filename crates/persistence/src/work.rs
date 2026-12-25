@@ -25,11 +25,19 @@ pub enum WorkTask {
     Copy,
     /// The restore drill.
     Drill,
+    /// The deletion of snapshots that the retention rules release.
+    Retention,
 }
 
 impl WorkTask {
     /// Every task, in the order in which a new target needs them.
-    pub const ALL: [Self; 4] = [Self::Mirror, Self::Verify, Self::Copy, Self::Drill];
+    pub const ALL: [Self; 5] = [
+        Self::Mirror,
+        Self::Verify,
+        Self::Copy,
+        Self::Drill,
+        Self::Retention,
+    ];
 
     /// The stored word.
     #[must_use]
@@ -39,6 +47,7 @@ impl WorkTask {
             Self::Verify => "verify",
             Self::Copy => "copy",
             Self::Drill => "drill",
+            Self::Retention => "retention",
         }
     }
 
@@ -102,8 +111,8 @@ impl Database {
 
     /// Takes the task that has waited longest, or nothing when no task is due.
     ///
-    /// A target has at most one live lease over all its tasks. Checks, copies and drills wait for
-    /// the first snapshot. `tasks` names what the caller has room for.
+    /// A target has at most one live lease over all its tasks. The other tasks wait for the first
+    /// snapshot. `tasks` names what the caller has room for.
     ///
     /// # Errors
     ///
@@ -138,7 +147,8 @@ impl Database {
                        where other.target_id = work.target_id and other.lease_owner is not null
                    )
                  order by work.due_at,
-                          array_position(array['mirror', 'verify', 'copy', 'drill'], work.task),
+                          array_position(array['mirror', 'verify', 'copy', 'drill', 'retention'],
+                                         work.task),
                           work.target_id
                  limit 1
                  for update of work skip locked

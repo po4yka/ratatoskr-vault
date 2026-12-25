@@ -75,6 +75,7 @@ The manifest is JSON with `schema_version` 1:
 - Only the [retention workflow](retention-deletion.md) removes bytes, and only with its evidence. It then sets
   the snapshot to `deleted`. The snapshot, manifest, artifact, verification, restore, pin and deletion rows
   stay and can be queried. A change of metadata alone never claims that bytes were deleted.
+- A manifest stays while its mirror has another snapshot, so that the chain can still be checked.
 - Bytes stay while another retained snapshot uses the same digest or the same replica object. The deleted
   snapshot then records `shared_reference_retained`, not an absence.
 

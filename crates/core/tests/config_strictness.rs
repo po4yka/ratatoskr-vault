@@ -510,6 +510,9 @@ fn unusable_git_and_snapshot_settings_are_refused_by_name() {
         ("snapshots.root", "/srv/vault/inside"),
         ("snapshots.max_bundle_bytes", "0"),
         ("snapshots.global_max_bytes", "1023"),
+        ("retention.keep_last_restorable", "0"),
+        ("retention.minimum_age_seconds", "315360001"),
+        ("retention.grace_seconds", "0"),
     ] {
         let report = storage_config(change)
             .expect_err("the change must be refused")
@@ -517,6 +520,26 @@ fn unusable_git_and_snapshot_settings_are_refused_by_name() {
         assert!(report.contains(change.0), "{change:?}\n{report}");
         assert!(!report.contains("lines"), "a secret is never shown");
     }
+}
+
+/// Every repository that changes from time to time ends at one full bundle more than the kept ones.
+#[test]
+fn a_snapshot_budget_below_the_rule_of_thumb_is_told_with_both_numbers() {
+    let mirrors = 60 * 1024;
+    let shortfall = |snapshots: u64, keep: u32| {
+        let mut config = storage_config(("mirror.global_max_bytes", "61440")).expect("valid");
+        config.retention.keep_last_restorable = keep;
+        config
+            .snapshots
+            .as_mut()
+            .expect("the section")
+            .global_max_bytes = snapshots;
+        config.snapshot_budget_shortfall()
+    };
+    assert_eq!(shortfall(3 * mirrors, 2), None);
+    let needed = 3 * mirrors;
+    assert_eq!(shortfall(needed - 1, 2), Some((needed, needed - 1)));
+    assert_eq!(shortfall(needed, 3), Some((4 * mirrors, needed)));
 }
 
 #[test]
