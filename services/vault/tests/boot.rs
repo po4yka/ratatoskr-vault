@@ -35,6 +35,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The admin port this boot test binds. One above the documented default, so a developer running
 /// the real service on 9570 does not collide with the suite.
 const ADMIN_PORT: u16 = 9571;
+const API_PORT: u16 = 9572;
 
 /// The service starts on its documented environment, reports ready, applies the schema it owns,
 /// and exits 0 on SIGTERM after the drain.
@@ -53,6 +54,7 @@ fn the_service_boots_on_its_documented_configuration_and_reports_ready() {
         // Pretty here so a human can read a failure without a JSON parser; the JSON path is what
         // every deployment uses and nothing else in this file depends on the choice.
         .env("RATATOSKR__TELEMETRY__LOG_FORMAT", "pretty")
+        .env("RATATOSKR__API__BIND", format!("127.0.0.1:{API_PORT}"))
         .env("RATATOSKR__DATABASE__URL", database.url())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -60,6 +62,12 @@ fn the_service_boots_on_its_documented_configuration_and_reports_ready() {
         .expect("the binary must spawn");
 
     let ready = wait_until_ready(ADMIN_PORT);
+    let answers = [
+        (API_PORT, "/v1/vault/mirrors", "401"),
+        (API_PORT, "/metrics", "404"),
+        (ADMIN_PORT, "/v1/vault/mirrors", "404"),
+    ]
+    .map(|(port, path, status)| (path, status, probe(port, path)));
     terminate(&child);
     let status = child.wait().expect("waiting must succeed");
     let log = format!(
@@ -78,6 +86,13 @@ fn the_service_boots_on_its_documented_configuration_and_reports_ready() {
         "the service did not exit 0 after SIGTERM ({status})\n{log}"
     );
     assert!(log.contains("startup complete"), "no startup line\n{log}");
+    for (path, status, answer) in answers {
+        let answer = answer.unwrap_or_else(|| panic!("no answer for {path}\n{log}"));
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{path}: {answer}"
+        );
+    }
 
     runtime
         .block_on(database.cleanup())

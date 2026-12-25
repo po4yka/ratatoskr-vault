@@ -42,11 +42,13 @@ impl Process {
     /// more than a pipe holds would block on its own diagnostics.
     fn spawn(database_url: &str, broker_url: &str, directory: &Path) -> Self {
         let admin_port = claim_port().expect("a private admin port");
+        let api_port = claim_port().expect("a private port for the read routes");
         let log = directory.join("vault.log");
         let output = std::fs::File::create(&log).expect("a log file");
         let errors = output.try_clone().expect("a second handle on the log");
         let child = Command::new(built_binary())
             .env("RATATOSKR__ADMIN__BIND", format!("127.0.0.1:{admin_port}"))
+            .env("RATATOSKR__API__BIND", format!("127.0.0.1:{api_port}"))
             .env("RATATOSKR__TELEMETRY__LOG_FORMAT", "pretty")
             .env("RATATOSKR__DATABASE__URL", database_url)
             .env("RATATOSKR__BUS__URL", broker_url)

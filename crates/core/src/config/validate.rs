@@ -69,6 +69,7 @@ pub(crate) fn validate(config: &VaultConfig) -> Vec<Violation> {
         });
     }
 
+    found.extend(api_violations(config));
     found.extend(database_violations(config));
     found.extend(otlp_violations(config));
     found.extend(mirror_violations(config));
@@ -81,6 +82,20 @@ pub(crate) fn validate(config: &VaultConfig) -> Vec<Violation> {
     found.extend(bus_violations(config));
 
     found
+}
+
+/// The listener of the read routes trusts the user in a header, so only a process on the host
+/// may reach it, and it never shares an address with the operator plane.
+fn api_violations(config: &VaultConfig) -> Vec<Violation> {
+    let bind = config.api.bind;
+    if bind.ip().is_loopback() && bind != config.admin.bind {
+        return Vec::new();
+    }
+    vec![Violation {
+        key: "api.bind",
+        env_var: "RATATOSKR__API__BIND",
+        rule: "must be a loopback address other than RATATOSKR__ADMIN__BIND",
+    }]
 }
 
 /// V8 — the policy lane's bus. A bus URL names a credential-free `nats://` or `tls://` broker, the

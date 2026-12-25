@@ -17,6 +17,7 @@ mod admin;
 mod lifecycle;
 mod shutdown;
 
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,8 +62,8 @@ pub trait ServiceRoutes {
 /// What the binary serves, and what it runs alongside.
 #[derive(Debug, Default)]
 pub struct Serving {
-    /// The routes. The admin router is built by `run` itself; this carries additional routes when
-    /// a milestone adds them. Empty today.
+    /// The read routes for users, which get the listener `api.bind`. The admin router is built by
+    /// `run` itself and never shares a listener with them.
     pub routes: Option<Router>,
     /// The pool, when this deployment has one. `run` probes it for readiness and closes it after
     /// the grace window, so a binary does not have to remember to.
@@ -83,7 +84,7 @@ pub struct Serving {
 ///    failure inside subscriber setup where nothing can report it.
 /// 3. Open `vault.startup`. Log the effective configuration at INFO (safe by type) and the
 ///    non-fatal warnings.
-/// 4. Build the routes; bind the admin listener. On failure log at ERROR and exit 1.
+/// 4. Build the routes; bind the listeners. On failure log at ERROR and exit 1.
 /// 5. [`RuntimeState::mark_startup_complete`] — readiness flips to 200.
 /// 6. Serve until SIGTERM or SIGINT, stop the supervised work, then [`drain_and_close`].
 /// 7. Wait for the supervised work within the grace window. Close the pool; `TelemetryGuard::shutdown()`; exit 0.
@@ -119,7 +120,7 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
     let metrics = guard.metrics_handle();
 
     let Serving {
-        routes: extra_routes,
+        routes,
         database,
         background,
     } = match routes.build(&config, &runtime).await {
@@ -134,10 +135,14 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
 
     let prober = start_database_prober(database.as_ref(), &runtime).await;
 
-    let Some(server) = startup
-        .in_scope(|| bind_admin_listener(&config, &runtime, metrics, extra_routes))
-        .await
-    else {
+    let render = move || metrics.render();
+    let mut listeners = vec![(
+        "admin",
+        config.admin.bind,
+        admin_router(Arc::clone(&runtime), render),
+    )];
+    listeners.extend(routes.map(|routes| ("api", config.api.bind, routes)));
+    let Some(servers) = startup.in_scope(|| bind_listeners(listeners)).await else {
         return ExitCode::FAILURE;
     };
 
@@ -151,8 +156,7 @@ pub async fn run<R: ServiceRoutes>(routes: R) -> ExitCode {
     shutdown::signal().await;
     // The supervised work gets the drain window too: it stops taking new work at the signal.
     runtime.stop().cancel();
-    let outcome =
-        drain_and_close(&runtime, &config.shutdown, vec![server], shutdown::signal()).await;
+    let outcome = drain_and_close(&runtime, &config.shutdown, servers, shutdown::signal()).await;
     if let Some(background) = background {
         finish_background(background, outcome.interrupted, &config.shutdown).await;
     }
@@ -261,29 +265,25 @@ async fn start_database_prober(
     }))
 }
 
-/// Bind the operator listener and serve the admin plane, plus any extra routes the binary built.
+/// Bind every listener, then serve.
 ///
 /// `None` on failure; the caller exits 1. The error is logged here, inside the startup span, so it
 /// carries the same fields as every other startup record.
-async fn bind_admin_listener(
-    config: &VaultConfig,
-    runtime: &Arc<RuntimeState>,
-    metrics: metrics_exporter_prometheus::PrometheusHandle,
-    extra_routes: Option<Router>,
-) -> Option<Served> {
-    let admin = match TcpListener::bind(config.admin.bind).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            tracing::error!(bind = %config.admin.bind, %error, "the admin listener could not bind");
-            return None;
+async fn bind_listeners(listeners: Vec<(&'static str, SocketAddr, Router)>) -> Option<Vec<Served>> {
+    let mut bound = Vec::new();
+    for (name, address, router) in listeners {
+        match TcpListener::bind(address).await {
+            Ok(listener) => bound.push((listener, router)),
+            Err(error) => {
+                tracing::error!(bind = %address, %error, "the {name} listener could not bind");
+                return None;
+            }
         }
-    };
-
-    let metrics_handle = metrics;
-    let mut router = admin_router(Arc::clone(runtime), move || metrics_handle.render());
-    if let Some(extra) = extra_routes {
-        router = router.merge(extra);
     }
-
-    Some(serve(admin, router))
+    Some(
+        bound
+            .into_iter()
+            .map(|(listener, router)| serve(listener, router))
+            .collect(),
+    )
 }

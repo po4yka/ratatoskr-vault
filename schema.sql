@@ -735,6 +735,12 @@ create table git_vault.restore_drills (
         )
 );
 
+create index restore_drills_snapshot_finished_idx
+    on git_vault.restore_drills (snapshot_id, finished_at desc);
+-- The list of all drills that a user reads, newest first.
+create index restore_drills_finished_idx
+    on git_vault.restore_drills (finished_at desc, drill_id desc);
+
 comment on table git_vault.restore_drills is
     'Restore is a product requirement, not an emergency script. A drill reconstructs a repository '
     'from the STORED artifact in an isolated empty destination and records whether refs and, where '

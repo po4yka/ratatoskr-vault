@@ -31,6 +31,9 @@ pub struct VaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<DatabaseConfig>,
 
+    /// The read routes for a user, which Edge proxies.
+    pub api: ApiConfig,
+
     /// The two phases of a graceful stop.
     pub shutdown: ShutdownConfig,
 
@@ -107,6 +110,9 @@ impl VaultConfig {
                 bind: SocketAddr::new(loopback, DEFAULT_ADMIN_PORT),
             },
             database: None,
+            api: ApiConfig {
+                bind: SocketAddr::new(loopback, DEFAULT_API_PORT),
+            },
             shutdown: ShutdownConfig {
                 drain_seconds: default_drain_seconds(),
                 grace_seconds: default_grace_seconds(),
@@ -200,6 +206,9 @@ const fn default_true() -> bool {
 /// developer machine without colliding.
 pub const DEFAULT_ADMIN_PORT: u16 = 9570;
 
+/// The port that Edge expects the read routes on (`DEPLOYMENT_TARGET.md` of the workspace).
+pub const DEFAULT_API_PORT: u16 = 8093;
+
 /// The operator plane. Never a public API surface: Vault serves no public listener at this
 /// milestone, and when one arrives it binds separately.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -210,6 +219,15 @@ pub struct AdminConfig {
     /// Loopback by default because `SECURITY.md` says deny by default: an any-address default
     /// would silently publish `/metrics` on a developer's LAN. A deployment sets `0.0.0.0:<port>`
     /// deliberately, and startup warns about exactly that.
+    pub bind: SocketAddr,
+}
+
+/// The listener of the read routes (`RATATOSKR__API__*`). It opens only with a database.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiConfig {
+    /// `RATATOSKR__API__BIND`. Default `127.0.0.1:8093`. Loopback only, because the listener trusts
+    /// the user that Edge names in a header.
     pub bind: SocketAddr,
 }
 

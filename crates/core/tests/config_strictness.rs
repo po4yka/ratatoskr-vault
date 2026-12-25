@@ -551,3 +551,21 @@ fn the_token_is_in_no_rendering_of_the_configuration() {
     );
     assert!(!rendered.contains("fixture-token"), "{rendered}");
 }
+
+/// The listener trusts the user in a header, so nothing outside the host may reach it.
+#[test]
+fn the_read_routes_listen_on_a_loopback_address_of_their_own() {
+    let bind = |address: &str| config_from(&[("api.bind", address.to_owned())]);
+    let loaded = config_from(&[]).expect("the defaults");
+    assert_eq!(loaded.api.bind.to_string(), "127.0.0.1:8093");
+    assert!(bind("[::1]:8093").is_ok());
+    for address in [
+        "0.0.0.0:8093",
+        "192.0.2.1:8093",
+        "[::]:8093",
+        "127.0.0.1:9570",
+    ] {
+        let report = bind(address).expect_err(address).report();
+        assert!(report.contains("RATATOSKR__API__BIND"), "{report}");
+    }
+}

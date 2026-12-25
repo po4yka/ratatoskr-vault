@@ -71,6 +71,7 @@ rows mean. This page lists the rules that the database itself enforces.
   stages and times. It cannot change, so a retry is a new report.
 - A failed report and its event commit together, or neither commits. The report id is unique, so a
   replay of the same report fails and adds no second event.
+- An index on the end of a drill serves the list of drills that a user reads.
 - A restore drill row is refused unless the network was disabled and the live mirror was not accessed.
 
 ## Replication

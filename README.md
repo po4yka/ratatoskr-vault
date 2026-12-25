@@ -8,7 +8,8 @@
 > The process consumes the backup policy and works through its targets: clone, fetch, snapshot,
 > check, S3 copy and restore drill ([docs/specs/worker.md](docs/specs/worker.md)). The worker
 > also deletes old snapshots ([docs/specs/retention-deletion.md](docs/specs/retention-deletion.md)), and never a mirror.
-> A failing backup raises a notification ([docs/specs/notifications.md](docs/specs/notifications.md)).
+> A failing backup raises a notification ([docs/specs/notifications.md](docs/specs/notifications.md)),
+> and a user reads the own mirrors and drills below `/v1/vault` ([docs/specs/read-routes.md](docs/specs/read-routes.md)).
 > Provider-API auxiliary collectors remain approval-gated and absent.
 
 > [!IMPORTANT]
@@ -403,7 +404,7 @@ On the bus the service connects with the inbox prefix `_INBOX_vault`, and `deplo
 
 ## Workspace integration
 
-`ratatoskr-workspace` pins Vault (`workspace.toml`, `workspace.lock`) and declares its dependencies: the Contracts backup and blob-transfer contracts, Platform, and GitHub, whose desired backup policy command Vault consumes and whose policy acknowledgement Vault publishes. The workspace harness checks several facts about this repository on every run: the operator listener port 9570 against the port table, the byte equality of `deploy/nats/identity.conf` with the VAULT stanza of Platform's reviewed NATS ACL, the Edge-provisioned durable `ratatoskr_vault_backup_policy` against the durable table, and that Edge's route for the Vault domain API (port 8093) has no implementing listener. Vault serves only its operator listener today; the domain API behind that route does not exist.
+`ratatoskr-workspace` pins Vault (`workspace.toml`, `workspace.lock`) and declares its dependencies: the Contracts backup and blob-transfer contracts, Platform, and GitHub, whose desired backup policy command Vault consumes and whose policy acknowledgement Vault publishes. The workspace harness checks several facts about this repository on every run: the operator listener port 9570 against the port table, the byte equality of `deploy/nats/identity.conf` with the VAULT stanza of Platform's reviewed NATS ACL, and the Edge-provisioned durable `ratatoskr_vault_backup_policy` against the durable table. The read routes of the domain API listen on port 8093 for Edge. The port table and the harness of the workspace still say that this port has no listener, until the workspace records the change.
 
 The evidence that the policy lane works is Vault's own tests: a real `nats-server` that enforces the VAULT stanza and a disposable PostgreSQL database run the shipped lane from command to published acknowledgement (`services/vault/tests/authorized_bus.rs`, `policy_bus.rs`, `policy_bus_process.rs`). No composed GitHub-to-Vault integration profile exists under the workspace `integration/` directory, and the native smoke of changeset XR-021 did not report a result for the GitHub flow, so the hop from a running GitHub service to a running Vault has not been exercised end to end. Future system integration tests must include real temporary repositories, corruption fixtures, off-host emulation, and verified restore scenarios. Vault runs without a bus, and then needs neither Edge nor GitHub; with a bus configured it is not ready until Edge has provisioned the durable.
 
