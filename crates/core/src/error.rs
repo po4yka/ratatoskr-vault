@@ -62,7 +62,7 @@ pub enum FailureGroup {
     /// Somebody must change a credential, a quota, a policy, or the repository itself.
     ActionRequired,
     /// Stored bytes do not match their evidence. Never reported as healthy, whatever happens
-    /// next (`docs/ARCHITECTURE.md` section 27, invariant 14).
+    /// next (`docs/ARCHITECTURE.md` section 26, invariant 14).
     Integrity,
 }
 
