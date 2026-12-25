@@ -261,7 +261,7 @@ fn a_replica_target_needs_only_its_address_and_its_keys() {
     let compact: String = report.split_whitespace().collect();
     for limit in [
         "connect_timeout_seconds:5,",
-        "request_timeout_seconds:300,",
+        "request_timeout_seconds:10800,",
         "attempt_timeout_seconds:60,",
         "max_object_bytes:21474836480,",
         "max_backlog_items:64,",

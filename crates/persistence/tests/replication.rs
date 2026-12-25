@@ -2,11 +2,12 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, reason = "test assertions")]
 
+use ratatoskr_vault_core::error::FailureClass;
 use ratatoskr_vault_core::snapshot::{BlobRef, LfsEvidence, LfsObjectEvidence};
 use ratatoskr_vault_persistence::test_support::TestDatabase;
 use ratatoskr_vault_persistence::{
     DeletionStageKind, ReplicaTargetObservation, SnapshotSource, StageClaimOutcome,
-    StageClaimRequest,
+    StageClaimRequest, WorkEnd, WorkTask,
 };
 use std::time::Duration;
 use uuid::Uuid;
@@ -325,6 +326,58 @@ async fn expired_claim_is_recoverable_without_duplicate_live_attempt() {
             (replacement, "running".to_owned()),
         ]
     );
+    fixture.cleanup().await.expect("cleanup");
+}
+
+/// The result of a transfer can be lost while the database is away. The end of the run proves that
+/// nobody transfers any more, so the next run does not wait for the lease of the attempt.
+#[tokio::test]
+async fn the_end_of_a_run_ends_its_attempts() {
+    let fixture = TestDatabase::create().await.expect("disposable database");
+    let artifact_id = stored_bundle(&fixture).await;
+    let database = &fixture.database;
+    let replica_target_id = database
+        .observe_replica_target(&ReplicaTargetObservation {
+            replica_target_id: Uuid::now_v7(),
+            name: "primary".to_owned(),
+            endpoint_origin: "https://s3.example.invalid".to_owned(),
+            bucket: "vault".to_owned(),
+            key_prefix: "archive".to_owned(),
+            required: true,
+            enabled: true,
+        })
+        .await
+        .expect("target observation");
+    let target_id: Uuid = sqlx::query_scalar("select target_id from git_vault.targets")
+        .fetch_one(fixture.pool())
+        .await
+        .expect("the target");
+    sqlx::query(
+        "insert into git_vault.target_work (target_id, task, due_at, policy_revision)
+         values ($1, 'copy', now(), 1)",
+    )
+    .bind(target_id)
+    .execute(fixture.pool())
+    .await
+    .expect("the work is planned");
+    let long = Duration::from_hours(3);
+    let work = database
+        .claim_work(Uuid::now_v7(), long, &[WorkTask::Copy])
+        .await
+        .expect("a claim")
+        .expect("a copy is due");
+    database
+        .claim_replication_attempt(artifact_id, replica_target_id, Uuid::now_v7(), long)
+        .await
+        .expect("the first attempt");
+
+    let failed = WorkEnd::Failed(FailureClass::RemoteUnavailable);
+    database.finish_work(&work, failed).await.expect("the end");
+
+    database
+        .claim_replication_attempt(artifact_id, replica_target_id, Uuid::now_v7(), long)
+        .await
+        .expect("the next run starts at once");
     fixture.cleanup().await.expect("cleanup");
 }
 

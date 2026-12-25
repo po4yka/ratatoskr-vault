@@ -143,7 +143,9 @@ Each enabled target is `REPLICAS__TARGETS__<TARGET>__` plus these names. A disab
 | `ENABLED`, `REQUIRED` | `true` by default |
 | `ACCESS_KEY`, `SECRET_ACCESS_KEY` | Required secrets |
 | `SESSION_TOKEN` | Optional secret |
-| `CONNECT_TIMEOUT_SECONDS`, `REQUEST_TIMEOUT_SECONDS`, `ATTEMPT_TIMEOUT_SECONDS` | Positive. By default 5, 300 and 60 |
+| `CONNECT_TIMEOUT_SECONDS` | Positive, by default 5 |
+| `REQUEST_TIMEOUT_SECONDS` | Positive, by default 10800 (3 hours). The whole transfer of one artifact, so 10 GiB need about 2 MB/s for the upload and the read-back together |
+| `ATTEMPT_TIMEOUT_SECONDS` | Positive, by default 60. One request, which carries at most 8 MiB. It ends a dead connection |
 | `MAX_OBJECT_BYTES`, `MAX_BACKLOG_ITEMS`, `MAX_BACKLOG_BYTES` | Positive. By default 21474836480 (20 GiB), 64 and 42949672960 (40 GiB) |
 | `MAX_CONCURRENT` | 1 to 4, by default 2 |
 

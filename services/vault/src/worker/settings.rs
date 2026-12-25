@@ -163,6 +163,7 @@ impl Worker {
             .await
             .map_err(|error| format!("the stored work is not usable: {error:?}"))?;
         Ok(Self {
+            copies: Arc::new(Semaphore::new(1)),
             drills: Arc::new(Semaphore::new(usize::from(
                 settings.verification.max_concurrent,
             ))),

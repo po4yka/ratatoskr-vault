@@ -207,7 +207,7 @@ mod replica_default {
         5
     }
     pub(super) const fn request_timeout_seconds() -> u64 {
-        300
+        10_800
     }
     pub(super) const fn attempt_timeout_seconds() -> u64 {
         60

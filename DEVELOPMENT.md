@@ -156,7 +156,7 @@ ceilings, and concurrency. Access key, secret key, and optional session token ar
 secret values; Vault does not read provider profiles or metadata-service credentials. HTTPS is
 mandatory except for loopback test endpoints.
 
-Vault streams bundles and manifests with multipart upload, then performs a full GET and recomputes
+Vault streams bundles and manifests with multipart upload, then reads the whole object back and recomputes
 the immutable size and SHA-256 before recording placement. Attempts and target observations are
 append-only/current inventory in `schema.sql`; credentials and provider response text are never
 persisted. Missing required placements degrade only the off-host component of snapshot health.

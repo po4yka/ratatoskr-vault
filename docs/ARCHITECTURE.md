@@ -443,10 +443,10 @@ Objects are content-addressed and verified after upload. A successful upload res
 The implemented adapter deliberately uses the maintained Apache Arrow `object_store` S3 client
 instead of provider-specific SDKs. It constructs the client only from explicit endpoint, bucket,
 region, and environment-supplied credentials; provider profiles and instance metadata are not
-consulted. Its supported request subset is path-style GET plus multipart create/upload/complete and
-abort. Work is absent/oldest-first and bounded by item, aggregate-byte, per-object, concurrency,
-request, and lease ceilings. A remote outage records a closed failure and leaves local paths free to
-continue.
+consulted. Its supported request subset is path-style GET, with a byte range for a large object, plus
+multipart create/upload/complete and abort. Work is absent/oldest-first and bounded by item,
+aggregate-byte, per-object, concurrency, request, and lease ceilings. A remote outage records a
+closed failure and leaves local paths free to continue.
 
 Storage locations record:
 

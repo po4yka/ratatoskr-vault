@@ -82,9 +82,13 @@ async fn eligible_snapshot_deletes_local_then_each_replica_with_journal_entries(
         terminal,
         Ok(ratatoskr_vault_blobstore::replica::ReplicaDeleteOutcome::AlreadyAbsent)
     ));
-    let stages: Vec<(String, String)> = sqlx::query_as(
-        "select stage_kind, outcome from git_vault.deletion_stage_attempts
-         where plan_id = $1 order by ordinal",
+    // The claim at the replica lasts as long as the request timeout of 10 seconds and the lease.
+    let stages: Vec<(String, String, i64)> = sqlx::query_as(
+        "select stage_kind, stage.outcome,
+                extract(epoch from claim.lease_expires_at - claim.started_at)::bigint
+         from git_vault.deletion_stage_attempts stage
+         join git_vault.physical_object_claims claim using (claim_id)
+         where stage.plan_id = $1 order by ordinal",
     )
     .bind(seeded.plan)
     .fetch_all(fixture.pool())
@@ -93,9 +97,9 @@ async fn eligible_snapshot_deletes_local_then_each_replica_with_journal_entries(
     assert_eq!(
         stages,
         vec![
-            ("local".to_owned(), "succeeded".to_owned()),
-            ("mirror_local".to_owned(), "succeeded".to_owned()),
-            ("replica".to_owned(), "succeeded".to_owned()),
+            ("local".to_owned(), "succeeded".to_owned(), 60),
+            ("mirror_local".to_owned(), "succeeded".to_owned(), 60),
+            ("replica".to_owned(), "succeeded".to_owned(), 70),
         ]
     );
     let (plan_status, snapshot_status, target_status, stage_audits): (String, String, String, i64) =

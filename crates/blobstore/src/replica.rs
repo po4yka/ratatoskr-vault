@@ -7,7 +7,10 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
-use object_store::{ClientOptions, ObjectStore, ObjectStoreExt as _, RetryConfig};
+use object_store::{
+    ClientOptions, GetOptions, GetRange, MultipartUpload, ObjectStore, ObjectStoreExt as _,
+    RetryConfig,
+};
 use ratatoskr_vault_core::config::ReplicaTargetConfig;
 use ratatoskr_vault_core::snapshot::BlobRef;
 use secrecy::ExposeSecret as _;
@@ -16,6 +19,13 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const OWNER: &str = "ratatoskr-vault";
 const MULTIPART_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+
+/// How much one request reads back.
+const READ_PART_BYTES: u64 = 8 * 1024 * 1024;
+
+/// How long the abort of an unfinished upload may take. It must fit into a shutdown.
+pub const ABORT_TIMEOUT: Duration = Duration::from_secs(10);
+
 const ABSENCE_CHECK_ATTEMPTS: usize = 3;
 
 /// A verified remote object placement.
@@ -141,6 +151,13 @@ impl ReplicaStore {
         })
     }
 
+    /// How long one artifact may take: the check, the upload and the read-back together, or its
+    /// deletion.
+    #[must_use]
+    pub const fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
     /// Uploads a local immutable artifact, downloads it again, and verifies its exact identity.
     /// An existing content-derived object is re-read rather than overwritten.
     ///
@@ -152,12 +169,9 @@ impl ReplicaStore {
         reference: &BlobRef,
         source: &FilePath,
     ) -> Result<ReplicaPlacement, ReplicaError> {
-        tokio::time::timeout(
-            self.request_timeout,
-            self.upload_and_verify_inner(reference, source),
-        )
-        .await
-        .map_err(|_| ReplicaError::Timeout)?
+        let (_shutdown, receiver) = tokio::sync::watch::channel(false);
+        self.upload_and_verify_cancellable(reference, source, receiver)
+            .await
     }
 
     /// Deletes one exact persisted placement and verifies remote absence.
@@ -221,8 +235,8 @@ impl ReplicaStore {
         Err(ReplicaError::RemoteStillPresent)
     }
 
-    /// Uploads with a cooperative shutdown signal, explicitly aborting an owned multipart upload
-    /// when cancellation arrives after it has been created.
+    /// Uploads with a cooperative shutdown signal. A multipart upload that does not end, for any
+    /// reason, is aborted, because the bucket keeps its parts otherwise.
     ///
     /// # Errors
     ///
@@ -233,176 +247,37 @@ impl ReplicaStore {
         source: &FilePath,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Result<ReplicaPlacement, ReplicaError> {
-        tokio::time::timeout(
-            self.request_timeout,
-            self.upload_and_verify_cancellable_inner(reference, source, &mut shutdown),
-        )
-        .await
-        .map_err(|_| ReplicaError::Timeout)?
-    }
-
-    async fn upload_and_verify_cancellable_inner(
-        &self,
-        reference: &BlobRef,
-        source: &FilePath,
-        shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Result<ReplicaPlacement, ReplicaError> {
-        if *shutdown.borrow() {
-            return Err(ReplicaError::Cancelled);
-        }
-        validate_reference(reference, self.max_object_bytes)?;
-        let key = object_key(&self.key_prefix, reference)?;
-        let location = ObjectPath::parse(&key).map_err(|_| ReplicaError::InvalidInput)?;
-        let initial = tokio::select! {
+        let mut upload = None;
+        let result = tokio::select! {
             biased;
-            _ = shutdown.changed() => {
-                return Err(ReplicaError::Cancelled);
-            }
-            result = self.verify_remote(reference, &location) => result,
+            Ok(_) = shutdown.wait_for(|stopped| *stopped) => Err(ReplicaError::Cancelled),
+            result = tokio::time::timeout(
+                self.request_timeout,
+                self.transfer(reference, source, &mut upload),
+            ) => result.unwrap_or(Err(ReplicaError::Timeout)),
         };
-        match initial {
-            Ok(()) => return Ok(self.placement(reference, key)),
-            Err(ReplicaError::NotFound) => {}
-            Err(error) => return Err(error),
+        if let Some(mut unfinished) = upload {
+            let _ignored = tokio::time::timeout(ABORT_TIMEOUT, unfinished.abort()).await;
         }
-        self.upload_source_cancellable(reference, source, &location, shutdown)
-            .await?;
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => {
-                Err(ReplicaError::Cancelled)
-            }
-            result = self.verify_remote(reference, &location) => {
-                result?;
-                Ok(self.placement(reference, key))
-            }
-        }
+        result
     }
 
-    async fn upload_source_cancellable(
+    /// Leaves the multipart upload in `upload` until it is complete.
+    async fn transfer(
         &self,
         reference: &BlobRef,
         source: &FilePath,
-        location: &ObjectPath,
-        shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Result<(), ReplicaError> {
-        let metadata = tokio::fs::symlink_metadata(source)
-            .await
-            .map_err(|_| ReplicaError::SourceIo)?;
-        if !metadata.is_file() || metadata.len() > self.max_object_bytes {
-            return Err(ReplicaError::InvalidInput);
-        }
-        if metadata.len() != reference.size_bytes {
-            return Err(ReplicaError::DigestMismatch);
-        }
-        let mut upload = tokio::select! {
-            biased;
-            _ = shutdown.changed() => {
-                return Err(ReplicaError::Cancelled);
-            }
-            result = self.store.put_multipart(location) => {
-                result.map_err(|_| ReplicaError::Remote)?
-            }
-        };
-        let result = self
-            .stream_parts_cancellable(reference, source, upload.as_mut(), shutdown)
-            .await;
-        if let Err(error) = result {
-            let _aborted = upload.abort().await;
-            return Err(error);
-        }
-        let completed = tokio::select! {
-            biased;
-            _ = shutdown.changed() => {
-                Err(ReplicaError::Cancelled)
-            }
-            result = upload.complete() => result.map(|_| ()).map_err(|_| ReplicaError::Remote),
-        };
-        if let Err(error) = completed {
-            let _aborted = upload.abort().await;
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    async fn stream_parts_cancellable(
-        &self,
-        reference: &BlobRef,
-        source: &FilePath,
-        upload: &mut dyn object_store::MultipartUpload,
-        shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Result<(), ReplicaError> {
-        let mut file = tokio::fs::File::open(source)
-            .await
-            .map_err(|_| ReplicaError::SourceIo)?;
-        let mut buffer = vec![0_u8; MULTIPART_CHUNK_BYTES];
-        let mut digest = Sha256::new();
-        let mut read = 0_u64;
-        loop {
-            if *shutdown.borrow() {
-                return Err(ReplicaError::Cancelled);
-            }
-            let count = file
-                .read(&mut buffer)
-                .await
-                .map_err(|_| ReplicaError::SourceIo)?;
-            if count == 0 {
-                break;
-            }
-            read = read
-                .checked_add(u64::try_from(count).map_err(|_| ReplicaError::SizeLimitExceeded)?)
-                .ok_or(ReplicaError::SizeLimitExceeded)?;
-            if read > self.max_object_bytes {
-                return Err(ReplicaError::SizeLimitExceeded);
-            }
-            let bytes = buffer
-                .get(..count)
-                .ok_or(ReplicaError::InvalidInput)?
-                .to_vec();
-            digest.update(&bytes);
-            tokio::select! {
-                biased;
-                _ = shutdown.changed() => {
-                    return Err(ReplicaError::Cancelled);
-                }
-                result = upload.put_part(bytes.into()) => {
-                    result.map_err(|_| ReplicaError::Remote)?;
-                }
-            }
-        }
-        if read == reference.size_bytes && hex_digest(digest.finalize()) == reference.sha256 {
-            Ok(())
-        } else {
-            Err(ReplicaError::DigestMismatch)
-        }
-    }
-
-    async fn upload_and_verify_inner(
-        &self,
-        reference: &BlobRef,
-        source: &FilePath,
+        upload: &mut Option<Box<dyn MultipartUpload>>,
     ) -> Result<ReplicaPlacement, ReplicaError> {
         validate_reference(reference, self.max_object_bytes)?;
         let key = object_key(&self.key_prefix, reference)?;
         let location = ObjectPath::parse(&key).map_err(|_| ReplicaError::InvalidInput)?;
-
         match self.verify_remote(reference, &location).await {
             Ok(()) => return Ok(self.placement(reference, key)),
             Err(ReplicaError::NotFound) => {}
             Err(error) => return Err(error),
         }
 
-        self.upload_source(reference, source, &location).await?;
-        self.verify_remote(reference, &location).await?;
-        Ok(self.placement(reference, key))
-    }
-
-    async fn upload_source(
-        &self,
-        reference: &BlobRef,
-        source: &FilePath,
-        location: &ObjectPath,
-    ) -> Result<(), ReplicaError> {
         let metadata = tokio::fs::symlink_metadata(source)
             .await
             .map_err(|_| ReplicaError::SourceIo)?;
@@ -412,29 +287,25 @@ impl ReplicaStore {
         if metadata.len() != reference.size_bytes {
             return Err(ReplicaError::DigestMismatch);
         }
-
-        let mut upload = self
+        let started = self
             .store
-            .put_multipart(location)
+            .put_multipart(&location)
             .await
             .map_err(|_| ReplicaError::Remote)?;
-        let result = self.stream_parts(reference, source, upload.as_mut()).await;
-        if let Err(error) = result {
-            let _ignored = upload.abort().await;
-            return Err(error);
-        }
-        if upload.complete().await.is_err() {
-            let _ignored = upload.abort().await;
-            return Err(ReplicaError::Remote);
-        }
-        Ok(())
+        let parts = upload.insert(started);
+        self.stream_parts(reference, source, parts.as_mut()).await?;
+        parts.complete().await.map_err(|_| ReplicaError::Remote)?;
+        *upload = None;
+
+        self.verify_remote(reference, &location).await?;
+        Ok(self.placement(reference, key))
     }
 
     async fn stream_parts(
         &self,
         reference: &BlobRef,
         source: &FilePath,
-        upload: &mut dyn object_store::MultipartUpload,
+        upload: &mut dyn MultipartUpload,
     ) -> Result<(), ReplicaError> {
         let mut file = tokio::fs::File::open(source)
             .await
@@ -478,32 +349,66 @@ impl ReplicaStore {
         reference: &BlobRef,
         location: &ObjectPath,
     ) -> Result<(), ReplicaError> {
-        let result = match self.store.get(location).await {
-            Ok(result) => result,
-            Err(object_store::Error::NotFound { .. }) => return Err(ReplicaError::NotFound),
-            Err(_) => return Err(ReplicaError::Remote),
-        };
-        let mut stream = result.into_stream();
+        self.read_remote(reference, location, None).await
+    }
+
+    /// Reads the whole object, compares its length and SHA-256, and writes it to `destination`.
+    ///
+    /// It asks for one part after the other, because the attempt timeout covers the body of a
+    /// response: one request for a large object would end there, however well the line works.
+    async fn read_remote(
+        &self,
+        reference: &BlobRef,
+        location: &ObjectPath,
+        mut destination: Option<&mut tokio::fs::File>,
+    ) -> Result<(), ReplicaError> {
         let mut digest = Sha256::new();
         let mut read = 0_u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ReplicaError::Remote)?;
-            read = read
-                .checked_add(
-                    u64::try_from(chunk.len()).map_err(|_| ReplicaError::SizeLimitExceeded)?,
-                )
-                .ok_or(ReplicaError::SizeLimitExceeded)?;
-            if read > self.max_object_bytes || read > reference.size_bytes {
+        loop {
+            let end = reference.size_bytes.min(read + READ_PART_BYTES);
+            let options = GetOptions {
+                // An object of one part needs no range, and an empty one cannot have a range.
+                range: (reference.size_bytes > READ_PART_BYTES)
+                    .then_some(GetRange::Bounded(read..end)),
+                ..GetOptions::default()
+            };
+            let result = match self.store.get_opts(location, options).await {
+                Ok(result) => result,
+                Err(object_store::Error::NotFound { .. }) => return Err(ReplicaError::NotFound),
+                Err(_) => return Err(ReplicaError::Remote),
+            };
+            if result.meta.size > reference.size_bytes {
                 return Err(ReplicaError::RemoteOversized);
             }
-            digest.update(&chunk);
+            if result.meta.size < reference.size_bytes {
+                return Err(ReplicaError::RemoteTruncated);
+            }
+            let mut stream = result.into_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| ReplicaError::Remote)?;
+                read = u64::try_from(chunk.len())
+                    .ok()
+                    .and_then(|length| read.checked_add(length))
+                    .filter(|read| *read <= end)
+                    .ok_or(ReplicaError::RemoteOversized)?;
+                digest.update(&chunk);
+                if let Some(file) = destination.as_deref_mut() {
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|_| ReplicaError::SourceIo)?;
+                }
+            }
+            if read < end {
+                return Err(ReplicaError::RemoteTruncated);
+            }
+            if read == reference.size_bytes {
+                break;
+            }
         }
-        if read < reference.size_bytes {
-            Err(ReplicaError::RemoteTruncated)
-        } else if hex_digest(digest.finalize()) != reference.sha256 {
-            Err(ReplicaError::RemoteChecksumMismatch)
-        } else {
+        if hex_digest(digest.finalize()) == reference.sha256 {
             Ok(())
+        } else {
+            Err(ReplicaError::RemoteChecksumMismatch)
         }
     }
 
@@ -542,7 +447,7 @@ impl ReplicaStore {
             .await
             .map_err(|_| ReplicaError::SourceIo)?;
         let result = self
-            .download_remote_to(reference, &location, &mut file)
+            .read_remote(reference, &location, Some(&mut file))
             .await;
         if result.is_err() {
             drop(file);
@@ -555,43 +460,6 @@ impl ReplicaStore {
             return Err(ReplicaError::SourceIo);
         }
         Ok(self.placement(reference, key))
-    }
-
-    async fn download_remote_to(
-        &self,
-        reference: &BlobRef,
-        location: &ObjectPath,
-        destination: &mut tokio::fs::File,
-    ) -> Result<(), ReplicaError> {
-        let result = match self.store.get(location).await {
-            Ok(result) => result,
-            Err(object_store::Error::NotFound { .. }) => return Err(ReplicaError::NotFound),
-            Err(_) => return Err(ReplicaError::Remote),
-        };
-        let mut stream = result.into_stream();
-        let mut digest = Sha256::new();
-        let mut read = 0_u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ReplicaError::Remote)?;
-            read = read
-                .checked_add(u64::try_from(chunk.len()).map_err(|_| ReplicaError::RemoteOversized)?)
-                .ok_or(ReplicaError::RemoteOversized)?;
-            if read > self.max_object_bytes || read > reference.size_bytes {
-                return Err(ReplicaError::RemoteOversized);
-            }
-            digest.update(&chunk);
-            destination
-                .write_all(&chunk)
-                .await
-                .map_err(|_| ReplicaError::SourceIo)?;
-        }
-        if read < reference.size_bytes {
-            Err(ReplicaError::RemoteTruncated)
-        } else if hex_digest(digest.finalize()) != reference.sha256 {
-            Err(ReplicaError::RemoteChecksumMismatch)
-        } else {
-            Ok(())
-        }
     }
 
     fn placement(&self, reference: &BlobRef, object_key: String) -> ReplicaPlacement {
