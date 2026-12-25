@@ -139,7 +139,8 @@ operands and are never cleanup targets.
 The `RATATOSKR__VERIFICATION__*` section configures positive verification/drill frequencies, sample
 size, aggregate scratch-byte budget, concurrency and per-drill timeout. Selection is deterministic;
 due work that exceeds capacity or bytes is explicitly deferred, not reported as success or failure.
-Signing seed diagnostics are structurally redacted and trusted public keys are explicit.
+Signing seed diagnostics are structurally redacted. The key of the seed is always trusted, and further
+trusted public keys are explicit.
 
 Terminal verification and drill reports are append-only rows. A failure records
 `vault.snapshot.verification_failed.v1` or `vault.restore.failed.v1` in the same PostgreSQL

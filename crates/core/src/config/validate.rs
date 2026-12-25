@@ -327,16 +327,15 @@ fn verification_violations(config: &VaultConfig) -> Vec<Violation> {
             rule: "must be a 32-byte lowercase hexadecimal Ed25519 seed",
         });
     }
-    if verification.trusted_manifest_public_keys.is_empty()
-        || verification
-            .trusted_manifest_public_keys
-            .iter()
-            .any(|(key_id, public_key)| !is_lower_hex(key_id, 64) || !is_lower_hex(public_key, 64))
+    if verification
+        .trusted_manifest_public_keys
+        .iter()
+        .any(|(key_id, public_key)| !is_lower_hex(key_id, 64) || !is_lower_hex(public_key, 64))
     {
         found.push(Violation {
             key: "verification.trusted_manifest_public_keys",
             env_var: "RATATOSKR__VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__<KEY_ID>",
-            rule: "must contain lowercase SHA-256 key ids mapped to 32-byte lowercase hexadecimal Ed25519 public keys",
+            rule: "must map lowercase SHA-256 key ids to 32-byte lowercase hexadecimal Ed25519 public keys",
         });
     }
 

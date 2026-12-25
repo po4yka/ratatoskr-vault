@@ -242,12 +242,6 @@ jobs:
             fi
             sleep 1
           done
-          # A throwaway signing key, made as docs/specs/configuration.md describes.
-          openssl genpkey -algorithm ed25519 -outform DER -out "$RUNNER_TEMP/key.der"
-          openssl pkey -inform DER -in "$RUNNER_TEMP/key.der" -pubout -outform DER |
-            tail -c 32 > "$RUNNER_TEMP/key.pub"
-          hex() { od -An -tx1 -v | tr -d ' \n'; }
-          key_id=$(sha256sum < "$RUNNER_TEMP/key.pub" | cut -d' ' -f1)
           cat > "$RUNNER_TEMP/smoke.env" <<ENV
           RATATOSKR__ADMIN__BIND=127.0.0.1:9570
           RATATOSKR__API__BIND=127.0.0.1:8093
@@ -266,8 +260,7 @@ jobs:
           RATATOSKR__VERIFICATION__SCRATCH_BYTE_BUDGET=4194304
           RATATOSKR__VERIFICATION__MAX_CONCURRENT=2
           RATATOSKR__VERIFICATION__PER_DRILL_TIMEOUT_SECONDS=300
-          RATATOSKR__VERIFICATION__MANIFEST_SIGNING_SEED=$(tail -c 32 "$RUNNER_TEMP/key.der" | hex)
-          RATATOSKR__VERIFICATION__TRUSTED_MANIFEST_PUBLIC_KEYS__${key_id}=$(hex < "$RUNNER_TEMP/key.pub")
+          RATATOSKR__VERIFICATION__MANIFEST_SIGNING_SEED=$(openssl rand -hex 32)
           ENV
           docker run --rm --network host --env-file "$RUNNER_TEMP/smoke.env" \
             ratatoskr-vault:ci check-config 2>/dev/null

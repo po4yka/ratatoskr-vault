@@ -92,8 +92,9 @@ neither the relay nor the process.
   other `evt.*` subject and any other durable are refused.
 - `deploy/systemd/vault.conf.example` sets the admin listener `127.0.0.1:9570`, the bus URL
   `nats://127.0.0.1:4222`, `RATATOSKR__BUS__NKEY_SEED_PATH` as `/etc/ratatoskr/vault.nkey`, and the database
-  URL `postgres://ratatoskr_vault:CHANGE-ME@127.0.0.1:5432/ratatoskr`. A test loads the file through the
-  configuration loader.
+  URL `postgres://ratatoskr_vault:CHANGE-ME@127.0.0.1:5432/ratatoskr`. It also sets the three storage sections, so
+  the [worker](worker.md) runs. Its signing seed is a placeholder that the service refuses. A test loads the file
+  through the configuration loader.
 - `deploy/postgres/role.sql` creates the role `ratatoskr_vault` with `connect` and `create` on the database
   `ratatoskr`. The role has no password, no superuser right and no access to `public`. The schema applies as
   that role on a database without `git_vault`.

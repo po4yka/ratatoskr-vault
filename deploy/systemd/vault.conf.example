@@ -17,4 +17,44 @@ RATATOSKR__BUS__URL=nats://127.0.0.1:4222
 # Absolute path of the nkey seed (SECRET, read at runtime, never logged). Required for tls://.
 RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/vault.nkey
 
+# The worker: mirrors, snapshots and restore drills. It runs only with all three sections, and without them the service is ready and preserves nothing.
+# The unit cannot create the four roots. They exist before the first start, owned by ratatoskr-vault with mode 0700.
+# 60 GiB of mirrors, 200 GiB of snapshots and 20 GiB of drill scratch; clones and snapshots leave 20 GiB of the disk free.
+RATATOSKR__MIRROR__ROOT=/mnt/nvme/ratatoskr/vault
+RATATOSKR__MIRROR__WORK_ROOT=/mnt/nvme/ratatoskr/vault-work
+RATATOSKR__MIRROR__PER_MIRROR_MAX_BYTES=10737418240
+RATATOSKR__MIRROR__GLOBAL_MAX_BYTES=64424509440
+RATATOSKR__MIRROR__MIN_FREE_BYTES=21474836480
+RATATOSKR__MIRROR__MAX_CONCURRENT_OPERATIONS=4
+
+RATATOSKR__SNAPSHOTS__ROOT=/mnt/nvme/ratatoskr/vault-snapshots
+RATATOSKR__SNAPSHOTS__MAX_BUNDLE_BYTES=10737418240
+RATATOSKR__SNAPSHOTS__GLOBAL_MAX_BYTES=214748364800
+
+RATATOSKR__VERIFICATION__SCRATCH_ROOT=/mnt/nvme/ratatoskr/vault-restore-scratch
+RATATOSKR__VERIFICATION__VERIFICATION_FREQUENCY_SECONDS=86400
+RATATOSKR__VERIFICATION__DRILL_FREQUENCY_SECONDS=604800
+RATATOSKR__VERIFICATION__SAMPLE_SIZE=4
+RATATOSKR__VERIFICATION__SCRATCH_BYTE_BUDGET=21474836480
+RATATOSKR__VERIFICATION__MAX_CONCURRENT=2
+RATATOSKR__VERIFICATION__PER_DRILL_TIMEOUT_SECONDS=300
+# SECRET: `openssl rand -hex 32`. Keep a copy outside this host: without it Vault cannot prove the snapshots that it signed (docs/specs/configuration.md).
+RATATOSKR__VERIFICATION__MANIFEST_SIGNING_SEED=CHANGE-ME
+
+# The defaults of the retention: a deletion waits for the minimum age and then for the grace, and the newest restorable snapshots stay.
+#RATATOSKR__RETENTION__KEEP_LAST_RESTORABLE=2
+#RATATOSKR__RETENTION__MINIMUM_AGE_SECONDS=86400
+#RATATOSKR__RETENTION__GRACE_SECONDS=604800
+
+# SECRET, optional: a fine-grained token with only `Contents: read`, for private repositories.
+#RATATOSKR__GIT__GITHUB_TOKEN=CHANGE-ME
+
+# Optional: an off-host copy in S3-compatible storage. Without it every copy is on this disk. The two keys are SECRET, and restricted to this bucket and prefix.
+#RATATOSKR__REPLICAS__TARGETS__OFFSITE__ENDPOINT=https://s3.example.invalid
+#RATATOSKR__REPLICAS__TARGETS__OFFSITE__BUCKET=ratatoskr-vault
+#RATATOSKR__REPLICAS__TARGETS__OFFSITE__REGION=us-east-1
+#RATATOSKR__REPLICAS__TARGETS__OFFSITE__KEY_PREFIX=vault
+#RATATOSKR__REPLICAS__TARGETS__OFFSITE__ACCESS_KEY=CHANGE-ME
+#RATATOSKR__REPLICAS__TARGETS__OFFSITE__SECRET_ACCESS_KEY=CHANGE-ME
+
 RATATOSKR__TELEMETRY__LOG_FORMAT=json

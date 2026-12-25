@@ -179,19 +179,53 @@ pub struct ReplicaTargetConfig {
     #[serde(default, skip_serializing)]
     pub session_token: Option<SecretString>,
     /// TCP/TLS connection timeout.
+    #[serde(default = "replica_default::connect_timeout_seconds")]
     pub connect_timeout_seconds: u64,
     /// Absolute end-to-end request deadline.
+    #[serde(default = "replica_default::request_timeout_seconds")]
     pub request_timeout_seconds: u64,
     /// Per-attempt timeout inside the request deadline.
+    #[serde(default = "replica_default::attempt_timeout_seconds")]
     pub attempt_timeout_seconds: u64,
     /// Maximum admitted object size.
+    #[serde(default = "replica_default::max_object_bytes")]
     pub max_object_bytes: u64,
     /// Maximum units admitted by one planner pass.
+    #[serde(default = "replica_default::max_backlog_items")]
     pub max_backlog_items: u32,
     /// Maximum aggregate bytes admitted by one planner pass.
+    #[serde(default = "replica_default::max_backlog_bytes")]
     pub max_backlog_bytes: u64,
     /// Maximum concurrent transfers for this target.
+    #[serde(default = "replica_default::max_concurrent")]
     pub max_concurrent: u8,
+}
+
+/// The limits of a replica target that names none, as `.env.example` shows them.
+mod replica_default {
+    pub(super) const fn connect_timeout_seconds() -> u64 {
+        5
+    }
+    pub(super) const fn request_timeout_seconds() -> u64 {
+        300
+    }
+    pub(super) const fn attempt_timeout_seconds() -> u64 {
+        60
+    }
+    /// 20 GiB.
+    pub(super) const fn max_object_bytes() -> u64 {
+        20 * 1024 * 1024 * 1024
+    }
+    pub(super) const fn max_backlog_items() -> u32 {
+        64
+    }
+    /// 40 GiB.
+    pub(super) const fn max_backlog_bytes() -> u64 {
+        40 * 1024 * 1024 * 1024
+    }
+    pub(super) const fn max_concurrent() -> u8 {
+        2
+    }
 }
 
 const fn default_true() -> bool {
@@ -393,7 +427,9 @@ pub struct VerificationConfig {
     /// SECRET: lowercase hex Ed25519 seed used only to sign new manifests.
     #[serde(default, skip_serializing)]
     pub manifest_signing_seed: SecretString,
-    /// Trusted key-id to lowercase hex Ed25519 public-key mapping.
+    /// Further trusted keys, for example of an earlier seed: key id to lowercase hex Ed25519 public
+    /// key. The key of `manifest_signing_seed` is always trusted.
+    #[serde(default)]
     pub trusted_manifest_public_keys: BTreeMap<String, String>,
 }
 
@@ -410,7 +446,8 @@ impl VerificationConfig {
         crate::snapshot::ManifestSigningKey::from_seed(bytes)
     }
 
-    /// Decodes the explicit trusted public-key set after configuration validation.
+    /// The key of the signing seed and then the further trusted keys, after configuration
+    /// validation.
     ///
     /// # Errors
     ///
@@ -418,15 +455,19 @@ impl VerificationConfig {
     pub fn trusted_manifest_keys(
         &self,
     ) -> Result<Vec<crate::snapshot::ManifestVerificationKey>, crate::snapshot::ManifestError> {
-        self.trusted_manifest_public_keys
+        let own = self.manifest_signing_key()?.verification_key();
+        let further = self
+            .trusted_manifest_public_keys
             .iter()
+            .filter(|(key_id, _)| **key_id != own.key_id)
             .map(|(key_id, encoded)| {
                 Ok(crate::snapshot::ManifestVerificationKey {
                     key_id: key_id.clone(),
                     public_key: decode_key_hex(encoded)?.to_vec(),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(std::iter::once(own).chain(further).collect())
     }
 }
 

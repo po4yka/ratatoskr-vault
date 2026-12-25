@@ -440,4 +440,5 @@ in `services/vault/src/policy_bus` verifies the Edge-provisioned durable
 `ratatoskr_vault_backup_policy`, a command ledger makes a redelivery a no-op, and an ack-gated relay
 publishes exactly one `vault.backup_policy.acknowledged.v1` per policy version. The bus identity is
 `deploy/nats/identity.conf`; its nkey seed is `/etc/ratatoskr/vault.nkey`, named by
-`RATATOSKR__BUS__NKEY_SEED_PATH`. The worker needs the storage settings of `.env.example` on top.
+`RATATOSKR__BUS__NKEY_SEED_PATH`. `deploy/systemd/vault.conf.example` also holds the storage settings
+of the worker.
