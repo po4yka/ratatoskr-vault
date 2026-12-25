@@ -110,7 +110,7 @@ impl From<BlobStoreError> for SnapshotFailure {
     fn from(error: BlobStoreError) -> Self {
         let class = match error {
             BlobStoreError::Io(error) => return Self::from(error),
-            BlobStoreError::SizeLimitExceeded => FailureClass::QuotaExceeded,
+            BlobStoreError::SizeLimitExceeded => FailureClass::RepositoryTooLarge,
             BlobStoreError::ExistingContentMismatch => FailureClass::ArtifactVerificationFailed,
             BlobStoreError::InvalidInput | BlobStoreError::DigestMismatch => {
                 FailureClass::DependencyUnavailable
@@ -232,7 +232,7 @@ impl SnapshotLifecycle {
         let bundle_metadata = std::fs::metadata(stage.as_path())?;
         if bundle_metadata.len() == 0 || bundle_metadata.len() > self.settings.max_bytes {
             return Err(SnapshotFailure {
-                class: FailureClass::QuotaExceeded,
+                class: FailureClass::RepositoryTooLarge,
                 message: "bundle exceeds the configured snapshot byte limit".to_owned(),
             });
         }
@@ -274,21 +274,32 @@ impl SnapshotLifecycle {
     ///
     /// Returns a failure when Git cannot list the refs.
     pub async fn mirror_ref_digest(&self, mirror: &Path) -> Result<String, SnapshotFailure> {
-        let home = self.settings.work_root.join("runner-home");
+        Ok(canonical_ref_digest(&self.mirror_refs(mirror).await?))
+    }
+
+    pub(crate) async fn mirror_refs(
+        &self,
+        mirror: &Path,
+    ) -> Result<Vec<RefEvidence>, SnapshotFailure> {
         let refs = self
-            .runner(mirror.to_path_buf(), &home, 0)
+            .runner(mirror.to_path_buf(), &self.home(), 0)
             .run(&GitOperation::show_ref())
             .await
             .map_err(|error| error.to_string())?;
         require_success(&refs, "ref enumeration failed")?;
         let text = std::str::from_utf8(&refs.stdout).map_err(|_| "non-UTF-8 refs")?;
-        Ok(canonical_ref_digest(&parse_refs(text)?))
+        Ok(parse_refs(text)?)
     }
 
-    fn runner(&self, directory: PathBuf, run_root: &Path, bytes: u64) -> GitRunner {
+    /// The home of a run that writes nothing.
+    pub(crate) fn home(&self) -> PathBuf {
+        self.settings.work_root.join("runner-home")
+    }
+
+    pub(crate) fn runner(&self, directory: PathBuf, run_root: &Path, bytes: u64) -> GitRunner {
         GitRunner::new(RunConfig {
             git_binary: self.settings.git_binary.clone(),
-            allowed: vec![Subcommand::Bundle, Subcommand::ShowRef],
+            allowed: vec![Subcommand::Bundle, Subcommand::ShowRef, Subcommand::RevList],
             working_directory: directory,
             run_home: run_root.join("runner-home"),
             deadline: time_limit_for(bytes),
@@ -299,7 +310,7 @@ impl SnapshotLifecycle {
     }
 }
 
-fn require_success(outcome: &RunOutcome, message: &str) -> Result<(), SnapshotFailure> {
+pub(crate) fn require_success(outcome: &RunOutcome, message: &str) -> Result<(), SnapshotFailure> {
     if outcome.exit_code == 0 {
         return Ok(());
     }

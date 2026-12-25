@@ -3,8 +3,10 @@
 //!
 //! Kept separate from the binary so integration tests drive the real cycle end to end.
 
+mod history;
 pub mod lfs_collection;
 pub mod mirror_lifecycle;
+pub mod operator;
 pub mod policy_bus;
 pub mod reconcile;
 pub mod replication;

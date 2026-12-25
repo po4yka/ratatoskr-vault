@@ -107,7 +107,7 @@ impl Worker {
         }
         if admitted.is_empty() && !due.is_empty() {
             // One artifact alone is larger than the budget of this target.
-            return Err(FailureClass::QuotaExceeded.into());
+            return Err(FailureClass::RepositoryTooLarge.into());
         }
         let transfers = usize::from(config.max_concurrent);
         let copier = ReplicationWorker::new(
@@ -159,6 +159,9 @@ impl Worker {
         // The restored repository is as large as the artifacts. A replica adds their download.
         let copies = if replica.is_some() { 2 } else { 1 };
         let needed = candidate.total_bytes.saturating_mul(copies);
+        if needed > settings.scratch_byte_budget {
+            return Err(FailureClass::RepositoryTooLarge.into());
+        }
         let _share = self.scratch.take(needed, settings.scratch_byte_budget)?;
         let drill = RestoreDrill::new(
             RestoreDrillSettings {
@@ -273,7 +276,7 @@ fn copy_class(word: Option<&str>) -> FailureClass {
         Some("remote_checksum_mismatch" | "remote_truncated" | "remote_oversized") => {
             FailureClass::OffsiteMismatch
         }
-        Some("size_limit") => FailureClass::QuotaExceeded,
+        Some("size_limit") => FailureClass::RepositoryTooLarge,
         Some("invalid_input") => FailureClass::DependencyUnavailable,
         _ => FailureClass::RemoteUnavailable,
     }

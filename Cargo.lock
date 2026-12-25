@@ -2160,6 +2160,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatoskr-notification-contracts"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=84806441699ac022b7aea2bad0934fd11ecc45f8#84806441699ac022b7aea2bad0934fd11ecc45f8"
+dependencies = [
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ratatoskr-operation-contracts"
 version = "0.1.0"
 source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=84806441699ac022b7aea2bad0934fd11ecc45f8#84806441699ac022b7aea2bad0934fd11ecc45f8"
@@ -2256,6 +2270,7 @@ dependencies = [
  "ratatoskr-backup-contracts",
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
+ "ratatoskr-notification-contracts",
  "secrecy",
  "serde",
  "serde_json",

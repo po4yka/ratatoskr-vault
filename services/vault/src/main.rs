@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ratatoskr_vault::operator;
 use ratatoskr_vault::policy_bus;
 use ratatoskr_vault::worker::{self, WorkerSettings};
 use ratatoskr_vault_core::config::VaultConfig;
@@ -59,7 +60,6 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
             (Some(bus), Some(database)) => Some(policy_bus::start(database, bus, health, window)),
             _ => None,
         };
-        // The worker reads its work from the database, so it also runs while the bus is down.
         if let Some((needed_bytes, budget_bytes)) = config.snapshot_budget_shortfall() {
             tracing::warn!(
                 needed_bytes,
@@ -67,6 +67,7 @@ impl ratatoskr_vault_http::ServiceRoutes for VaultRoutes {
                 "the snapshot budget is too small for all mirrors when every repository changes"
             );
         }
+        // The worker reads its work from the database, so it also runs while the bus is down.
         let worker = WorkerSettings::from_config(config)
             .zip(database.clone())
             .map(|(settings, database)| worker::start(database, settings, health, window));
@@ -109,8 +110,10 @@ impl Drop for AbortOnDrop {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("check-config") {
-        return ratatoskr_vault_http::check_config();
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    match words.first().map(String::as_str) {
+        None => ratatoskr_vault_http::run(VaultRoutes).await,
+        Some("check-config") => ratatoskr_vault_http::check_config(),
+        Some(_) => operator::run(&words).await,
     }
-    ratatoskr_vault_http::run(VaultRoutes).await
 }

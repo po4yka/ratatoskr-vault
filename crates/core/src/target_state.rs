@@ -53,6 +53,15 @@ impl TargetStatus {
         Self::Deleted,
     ];
 
+    /// Whether Vault works on a target in this state.
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(
+            self,
+            Self::Paused | Self::Excluded | Self::Deleting | Self::Deleted
+        )
+    }
+
     /// The canonical `snake_case` name of this status as persisted in the schema.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

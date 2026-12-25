@@ -11,6 +11,7 @@ repository.workspace   = true
 ratatoskr-backup-contracts.workspace = true
 ratatoskr-event-envelope.workspace   = true
 ratatoskr-identifiers.workspace      = true
+ratatoskr-notification-contracts.workspace = true
 figment.workspace = true
 secrecy.workspace = true
 serde.workspace   = true

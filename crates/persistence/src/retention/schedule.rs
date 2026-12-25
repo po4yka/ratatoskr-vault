@@ -320,6 +320,7 @@ fn snapshot_of(row: &sqlx::postgres::PgRow) -> Result<RetentionSnapshot, VaultEr
         .map(|source| match source.as_str() {
             "operator" => Ok(PinSource::Operator),
             "user" => Ok(PinSource::User),
+            "replaced_history" => Ok(PinSource::ReplacedHistory),
             _ => Err(VaultError::StorageFailed),
         })
         .collect::<Result<_, _>>()?;

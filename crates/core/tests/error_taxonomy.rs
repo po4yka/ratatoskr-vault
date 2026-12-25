@@ -32,7 +32,7 @@ fn every_failure_class_has_a_unique_stable_code() {
 /// compile, and this assertion is what the count means.
 #[test]
 fn the_documented_count_matches_all() {
-    assert_eq!(FailureClass::ALL.len(), 18);
+    assert_eq!(FailureClass::ALL.len(), 19);
     assert_eq!(Subsystem::ALL.len(), 4);
 }
 

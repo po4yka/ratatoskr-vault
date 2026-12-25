@@ -8,6 +8,7 @@
 > The process consumes the backup policy and works through its targets: clone, fetch, snapshot,
 > check, S3 copy and restore drill ([docs/specs/worker.md](docs/specs/worker.md)). The worker
 > also deletes old snapshots ([docs/specs/retention-deletion.md](docs/specs/retention-deletion.md)), and never a mirror.
+> A failing backup raises a notification ([docs/specs/notifications.md](docs/specs/notifications.md)).
 > Provider-API auxiliary collectors remain approval-gated and absent.
 
 > [!IMPORTANT]
@@ -417,7 +418,7 @@ repository gate is `.github/workflows/ci.yml`; `DEVELOPMENT.md` documents the id
 
 Not yet implemented: provider-API auxiliary collectors (none approved), legacy adoption (10),
 provider bucket-policy/lifecycle automation, and publishing any fact other than the
-backup-policy acknowledgement (`vault.target.state_changed.v1` and the alert facts stay in
+backup-policy acknowledgement and the notification of a user (`vault.target.state_changed.v1` and the alert facts stay in
 `git_vault.events` until their subjects and ACL entries exist). No code claims those
 capabilities.
 

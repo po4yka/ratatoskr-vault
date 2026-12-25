@@ -358,10 +358,15 @@ create table git_vault.target_work (
     failing_since        timestamptz,
     last_started_at      timestamptz,
     last_succeeded_at    timestamptz,
+    -- What the users hear of while this task fails. Only a success clears it, so a new policy or
+    -- another failure does not begin the same story again.
+    alarm                text,
 
     constraint target_work_key primary key (target_id, task),
     constraint target_work_task_is_known
         check (task in ('mirror', 'verify', 'copy', 'drill', 'retention')),
+    constraint target_work_alarm_is_a_subject
+        check (alarm ~ '^(target|many|cause):[a-z0-9_.-]{1,64}$'),
     constraint target_work_lease_is_complete
         check (num_nulls(lease_owner, lease_expires_at) in (0, 2)),
     constraint target_work_failure_is_complete
@@ -378,6 +383,25 @@ comment on table git_vault.target_work is
 create index target_work_due_idx on git_vault.target_work (due_at) where lease_owner is null;
 create index target_work_lease_idx
     on git_vault.target_work (lease_expires_at) where lease_owner is not null;
+create index target_work_alarm_idx on git_vault.target_work (alarm) where alarm is not null;
+
+-- ---------------------------------------------------------------------------------------------
+-- raised_alarms: which user heard of which failure
+-- ---------------------------------------------------------------------------------------------
+
+create table git_vault.raised_alarms (
+    user_id    uuid        not null,
+    subject    text        not null,
+    raised_at  timestamptz not null,
+
+    primary key (user_id, subject),
+    constraint raised_alarms_subject_is_known
+        check (subject ~ '^(target|many|cause):[a-z0-9_.-]{1,64}$')
+);
+
+comment on table git_vault.raised_alarms is
+    'Personal data. One notification went to this user for this subject. The row goes when no '
+    'failing task of a target of the user has the subject any more, and the next one is news.';
 
 -- ---------------------------------------------------------------------------------------------
 -- mirrors: the local bare mirror of a target, and its last integrity observation
@@ -391,6 +415,8 @@ create table git_vault.mirrors (
     fsck_result     text        not null default 'unknown',
     bytes_on_disk   bigint      not null default 0,
     last_fetch_at   timestamptz,
+    first_commits   text[]      not null default '{}',
+    replaced_at     timestamptz,
     created_at      timestamptz not null,
     updated_at      timestamptz not null,
 
@@ -410,6 +436,11 @@ comment on table git_vault.mirrors is
     'The working bare mirror. Paths are derived from internal ids inside the configured root, '
     'never from owner/repository names (docs/ARCHITECTURE.md section 8.3); the pattern above is '
     'the layout contract, enforced where the row is written rather than trusted from the disk.';
+comment on column git_vault.mirrors.first_commits is
+    'The commits without a parent that the source led to when it changed last. Two histories with a '
+    'common commit have a common first commit, so no common one means a replaced history.';
+comment on column git_vault.mirrors.replaced_at is
+    'When the users heard last that the history was replaced. They hear of it once in 30 days.';
 comment on column git_vault.mirrors.fsck_result is
     'The result of the latest full integrity check. A mirror whose fsck has not passed since its '
     'last mutation is not healthy, whatever its fetch status says.';
@@ -778,7 +809,7 @@ create table git_vault.snapshot_pins (
     revocation_correlation_id  uuid,
 
     constraint snapshot_pins_source_is_known
-        check (source in ('operator', 'user')),
+        check (source in ('operator', 'user', 'replaced_history')),
     constraint snapshot_pins_reference_is_bounded
         check (length(source_reference) between 1 and 255),
     constraint snapshot_pins_revocation_is_consistent
@@ -787,7 +818,8 @@ create table git_vault.snapshot_pins (
 );
 
 comment on table git_vault.snapshot_pins is
-    'Durable operator/user protection. Revocation closes this row once; neither action erases '
+    'Durable protection by an operator, a user, or Vault itself for the last snapshot before the '
+    'source replaced its whole history. Revocation closes this row once; neither action erases '
     'history or authorizes deletion before a later retention evaluation and grace window.';
 create unique index snapshot_pins_one_active_source_key
     on git_vault.snapshot_pins (snapshot_id, source, source_reference)
@@ -1583,12 +1615,14 @@ create table git_vault.outbox (
     constraint outbox_has_one_final_state
         check (published_at is null or undeliverable_at is null),
     constraint outbox_subject_is_published_here
-        check (subject = 'evt.vault.backup_policy.acknowledged.v1')
+        check (subject in ('evt.vault.backup_policy.acknowledged.v1',
+                           'evt.platform.notification.raised.v1'))
 );
 
 comment on table git_vault.outbox is
     'Transactional outbox. The relay publishes every row, so only a subject that the broker lets '
-    'Vault publish may be stored. Published rows stay: backup_policy_commands refers to them.';
+    'Vault publish may be stored. A published acknowledgement stays, because '
+    'backup_policy_commands refers to it. A published notification is deleted after a week.';
 create index outbox_unpublished_idx on git_vault.outbox (position)
     where published_at is null and undeliverable_at is null;
 

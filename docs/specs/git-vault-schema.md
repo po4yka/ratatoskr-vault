@@ -23,7 +23,7 @@ rows mean. This page lists the rules that the database itself enforces.
 
 | Subject | Tables |
 | --- | --- |
-| Targets | `targets`, `target_users`, `desired_state_revisions`, `target_work` |
+| Targets | `targets`, `target_users`, `raised_alarms`, `desired_state_revisions`, `target_work` |
 | Mirrors | `mirrors`, `sync_runs`, `mirror_lifecycle_runs`, `mirror_quota_reservations`, `collector_runs`, `lfs_snapshot_objects` |
 | Snapshots | `snapshots`, `snapshot_artifacts`, `manifests`, `storage_locations` |
 | Verification | `integrity_checks`, `restore_drills` |
@@ -42,9 +42,10 @@ rows mean. This page lists the rules that the database itself enforces.
   the name of the repository together or neither of them, with the characters that the contract allows.
 - `degraded_reason` is a failure class and exists only while the target is `degraded`.
 - `target_work` has one row for each target and task, `mirror`, `verify`, `copy`, `drill` or
-  `retention`: when it is due, who holds
-  the lease until when, and the failures in a row with their class and the time of the first one.
-- `target_users` holds personal data and only the current users of a target.
+  `retention`: when it is due, who holds the lease until when, the failures in a row with their class and the time of the
+  first one, and the subject of the [notification](notifications.md) that it belongs to.
+- `target_users` holds personal data and only the current users of a target. `raised_alarms` holds personal data and only
+  the subjects that a user heard of and that still last.
 
 ## Snapshots
 
@@ -83,7 +84,7 @@ rows mean. This page lists the rules that the database itself enforces.
 ## Retention
 
 - Policy bounds: minimum age 0 to 315360000 seconds, grace 1 to 315360000 seconds, and 1 to 1000000 kept
-  restorable snapshots. Pin sources are `operator` and `user`.
+  restorable snapshots. Pin sources are `operator`, `user` and `replaced_history`.
 - One target has one active tombstone, and one snapshot has one active deletion plan. The identity and the
   deadline of a plan never change.
 - The database refuses these writes:
@@ -101,8 +102,8 @@ rows mean. This page lists the rules that the database itself enforces.
 ## Messages and events
 
 - `outbox` and `inbox` are the tables of `ratatoskr-service-runtime`. A test compares them with the definition
-  of that crate. Vault adds one check: the outbox accepts only the subject
-  `evt.vault.backup_policy.acknowledged.v1`.
+  of that crate. Vault adds one check: the outbox accepts only the subjects
+  `evt.vault.backup_policy.acknowledged.v1` and `evt.platform.notification.raised.v1`.
 - The consumer name of an inbox row is the source of the delivery, for example `github-policy`.
 - `events` holds the facts that Vault records and does not publish: `vault.target.state_changed.v1`,
   `vault.snapshot.verification_failed.v1` and `vault.restore.failed.v1`. The fleet has no contract and no

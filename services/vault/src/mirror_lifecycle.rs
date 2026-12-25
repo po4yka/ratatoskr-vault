@@ -149,6 +149,7 @@ pub struct LifecycleOutcome {
     lfs: Option<LfsCollection>,
     lfs_failure_class: Option<&'static str>,
     refs_blocked: bool,
+    not_admitted: bool,
 }
 
 impl LifecycleOutcome {
@@ -160,6 +161,7 @@ impl LifecycleOutcome {
             lfs: None,
             lfs_failure_class: None,
             refs_blocked: false,
+            not_admitted: false,
         }
     }
 
@@ -168,6 +170,17 @@ impl LifecycleOutcome {
     #[must_use]
     pub const fn has_blocked_refs(&self) -> bool {
         self.refs_blocked
+    }
+
+    const fn before_git(mut self) -> Self {
+        self.not_admitted = true;
+        self
+    }
+
+    /// Whether the budget refused the run before Git started.
+    #[must_use]
+    pub const fn is_not_admitted(&self) -> bool {
+        self.not_admitted
     }
 
     /// The stored run that this outcome belongs to.
@@ -308,8 +321,8 @@ impl MirrorLifecycle {
             let result = MirrorResult::QuotaRefused;
             self.finish(request.target_id, run_id, operation, result)
                 .await?;
-            let lfs_required = request.lfs_enabled;
-            return Ok(LifecycleOutcome::without_lfs(run_id, result, lfs_required));
+            let refused = LifecycleOutcome::without_lfs(run_id, result, request.lfs_enabled);
+            return Ok(refused.before_git());
         }
 
         if let Some(started) = &self.settings.admission_started {
@@ -373,6 +386,7 @@ impl MirrorLifecycle {
             lfs,
             lfs_failure_class,
             refs_blocked,
+            not_admitted: false,
         })
     }
 

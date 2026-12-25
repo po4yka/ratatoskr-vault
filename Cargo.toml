@@ -33,6 +33,7 @@ ratatoskr-vault-http        = { version = "0.1.0", path = "crates/http" }
 ratatoskr-backup-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 ratatoskr-service-runtime  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
+ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "84806441699ac022b7aea2bad0934fd11ecc45f8" }
 
 # ---- process confinement ----

@@ -252,3 +252,62 @@ async fn a_bucket_that_is_gone_holds_no_local_bytes_back() {
     worker.stop().await;
     bench.finish().await;
 }
+
+/// An operator sees the snapshots of a repository, pins one with a reason and releases it. The
+/// commands use the configuration of the service and start nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_pins_and_releases_a_snapshot_with_the_binary() {
+    let bench = Bench::new().await;
+    bench.repository("kept", 1);
+    let target = bench.deliver("kept", |_policy| {}).await;
+    let worker = bench.start();
+    bench.wait_for(target, "healthy", None).await;
+    worker.stop().await;
+    let vault = |arguments: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ratatoskr-vault"))
+            .args(arguments)
+            .env_clear()
+            .env("RATATOSKR__DATABASE__URL", bench.fixture.url())
+            .output()
+            .expect("the command runs");
+        assert!(output.stdout.is_empty(), "stdout belongs to the log");
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code().unwrap_or(-1), text)
+    };
+    let snapshot: Uuid = sqlx::query_scalar("select snapshot_id from git_vault.snapshots")
+        .fetch_one(bench.fixture.pool())
+        .await
+        .expect("the snapshot");
+    let snapshot = snapshot.to_string();
+
+    let (code, listed) = vault(&["pins", "PO4YKA/kept"]);
+    assert_eq!(code, 0, "{listed}");
+    assert!(
+        listed.contains(&snapshot) && listed.contains("no pin"),
+        "{listed}"
+    );
+    let (code, pinned) = vault(&["pin", &snapshot, "before", "the", "audit"]);
+    assert_eq!(code, 0, "{pinned}");
+    let (_, listed) = vault(&["pins", &target.to_string()]);
+    assert!(listed.contains("operator: before the audit"), "{listed}");
+    let pin = pinned.split_whitespace().last().expect("the pin id");
+    assert!(listed.contains(pin), "{listed}");
+    assert_eq!(vault(&["unpin", pin]).0, 0);
+    assert!(vault(&["pins", "po4yka/kept"]).1.contains("no pin"));
+
+    for (arguments, code) in [
+        (vec!["unpin", pin], 1),
+        (vec!["pins", "po4yka/other"], 1),
+        (vec!["pin", &Uuid::now_v7().to_string(), "reason"], 1),
+        (vec!["pin", &snapshot], 64),
+        (vec!["pin", &snapshot, "two\nlines"], 64),
+        (vec!["pins", "no-owner"], 64),
+        (vec!["unpin", "all"], 64),
+        (vec!["remove", &snapshot], 64),
+    ] {
+        let (ended, text) = vault(&arguments);
+        assert_eq!(ended, code, "{arguments:?}: {text}");
+        assert_ne!(text, "");
+    }
+    bench.finish().await;
+}

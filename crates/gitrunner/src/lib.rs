@@ -260,7 +260,16 @@ impl GitRunner {
 
         // Held open so children that read stdin block instead of seeing EOF and exiting; the
         // guard drops it after the wait below.
-        let _stdin_hold = child.stdin.take();
+        let mut stdin_hold = child.stdin.take();
+        if !op.input().is_empty()
+            && let Some(mut stdin) = stdin_hold.take()
+        {
+            // The end of the task closes the pipe. A child that is gone ends the write.
+            let input = op.input().to_vec();
+            tokio::spawn(async move {
+                let _ignored = tokio::io::AsyncWriteExt::write_all(&mut stdin, &input).await;
+            });
+        }
 
         let stdout_pipe = spawn::boxed_reader(child.stdout.take());
         let stderr_pipe = spawn::boxed_reader(child.stderr.take());
